@@ -1,4 +1,4 @@
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:629d9acaceda7746cd9293365eb0d8e8fabf74e91830b05470cfbee20b53f447 AS build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d AS build
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -9,7 +9,7 @@ ADD install-kubelogin.sh /tmp/install-kubelogin.sh
 
 RUN chmod +x /tmp/install-kubelogin.sh && /tmp/install-kubelogin.sh
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:629d9acaceda7746cd9293365eb0d8e8fabf74e91830b05470cfbee20b53f447
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d
 
 RUN apk add --no-cache \
   kubectl \
