@@ -1,6 +1,6 @@
 # pasta (passt) - rootless network backend for nested podman.# Wolfi has no passt package and podman >= 6.0 dropped slirp4netns support, so
 # build it from upstream.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d AS pasta-build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7 AS pasta-build
 
 # Upstream lives on passt.top, not GitHub, so Renovate tracks it via git-tags
 # (`git ls-remote`). Tags are dates plus the short commit hash, hence the regex
@@ -26,7 +26,7 @@ RUN set -eux; \
   install -m755 passt passt.avx2 /out/; \
   cp -d pasta pasta.avx2 /out/
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d AS build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7 AS build
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -37,7 +37,20 @@ ADD install-copilot.sh /tmp/install-copilot.sh
 
 RUN chmod +x /tmp/install-copilot.sh && /tmp/install-copilot.sh
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:24f549a7fcace88e69b9557941168c74645688ecc4acf7fb6d734a6b74e9019d
+# kyverno CLI: deliberately unpinned, resolves the latest release tag on every
+# build via the releases/latest redirect (no API rate limit).
+RUN set -eux; \
+  case "$(uname -m)" in x86_64) ARCH=x86_64 ;; aarch64) ARCH=arm64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac; \
+  TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/kyverno/kyverno/releases/latest); \
+  TAG=${TAG##*/}; \
+  F="kyverno-cli_${TAG}_linux_${ARCH}.tar.gz"; \
+  cd /tmp; \
+  curl -fsSLO "https://github.com/kyverno/kyverno/releases/download/${TAG}/${F}"; \
+  curl -fsSL "https://github.com/kyverno/kyverno/releases/download/${TAG}/checksums.txt" | grep " ${F}\$" | sha256sum -c -; \
+  tar xzf "${F}" kyverno; \
+  install -m755 kyverno /usr/bin/kyverno
+
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -84,6 +97,7 @@ RUN apk add --no-cache \
   shadow-subids
 
 COPY --from=build /usr/bin/copilot /usr/bin/copilot
+COPY --from=build /usr/bin/kyverno /usr/bin/kyverno
 
 # pasta binaries built in the stage above. passt prefers the AVX2 variant at
 # runtime and falls back to the baseline build, so both ship; pasta/pasta.avx2

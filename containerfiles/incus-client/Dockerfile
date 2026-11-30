@@ -14,7 +14,7 @@ ADD ./install-minio-client.sh /tmp/install-minio-client.sh
 RUN chmod +x /tmp/install-minio-client.sh && /tmp/install-minio-client.sh
 RUN chmod +x /tmp/install-incus-client.sh && /tmp/install-incus-client.sh
 
-FROM gcr.io/distroless/static-debian13:latest@sha256:448810357cc8e67b7208988abdba0f5ec3d3aebee0a5b13eb624979792cffc0f
+FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a
 
 COPY --from=build /usr/local/bin/incus /usr/local/bin/incus
 COPY --from=build /usr/local/bin/minio /usr/local/bin/minio
