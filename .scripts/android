@@ -11,20 +11,53 @@ GROUP_ID=$(id -g)
 #
 # --group-add keep-groups passes your host supplementary groups (plugdev/uucp)
 # through, so whatever udev rule grants you access on the host also applies
-# here. If `adb devices` shows "no permissions", the udev rule is missing on
-# the HOST - the container cannot fix that:
-#   /etc/udev/rules.d/51-android.rules
-#   SUBSYSTEM=="usb", ATTR{idVendor}=="04e8", MODE="0660", GROUP="plugdev"
+# here. The container cannot change host device permissions, so this script
+# installs /etc/udev/rules.d/51-android.rules on the HOST (via sudo, only when
+# missing or outdated). TAG+="uaccess" grants the logged-in desktop user access
+# without needing a plugdev group. Set ANDROID_SKIP_UDEV=1 to skip this step.
+# If `adb devices` still shows "no permissions", replug the phone.
 #
 # adb keys are bind-mounted from the HOST ~/.android rather than kept in a
 # named volume: the phone authorises a *key*, so sharing the host key means a
 # device you already trusted on the host keeps working and you confirm at most
 # one dialog ever.
 #
-# "device unauthorized" with NO dialog on the phone means the phone is holding
-# a stale authorisation record. On the phone:
+# "device unauthorized" with NO dialog on the phone is a PHONE-side block, not
+# a container problem. On Samsung (One UI 6+, incl. Z Fold 4) the usual cause is
+# Auto Blocker, which silently drops ADB auth requests:
+#   Settings -> Security and privacy -> Auto Blocker -> off
+#   (or just its "Block USB commands"/"Software updates by USB" sub-toggle)
+# Then, still on the phone:
 #   Developer options -> Revoke USB debugging authorizations
-#   then toggle USB debugging off/on, replug, and rerun `android adb devices`.
+#   toggle USB debugging off/on, unlock the screen, replug,
+#   and rerun `android adb kill-server && android adb devices`.
+# The phone must be UNLOCKED for the dialog to render.
+UDEV_RULES_FILE=/etc/udev/rules.d/51-android.rules
+# Google, Samsung, OnePlus, Xiaomi, Motorola, Sony, LG, HTC, Huawei, OPPO,
+# MediaTek, Qualcomm
+UDEV_RULES=$(
+  echo '# Managed by android-tools/android - local edits are overwritten.'
+  for vendor in 18d1 04e8 2a70 2717 22b8 0fce 1004 0bb4 12d1 22d9 0e8d 05c6; do
+    echo "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"${vendor}\", MODE=\"0660\", TAG+=\"uaccess\""
+  done
+)
+
+install_udev_rules() {
+  [ "${ANDROID_SKIP_UDEV:-0}" = 1 ] && return
+  command -v udevadm >/dev/null || return
+  [ "$(cat "$UDEV_RULES_FILE" 2>/dev/null)" = "$UDEV_RULES" ] && return
+
+  echo "Installing Android udev rules to ${UDEV_RULES_FILE} (needs sudo)..." >&2
+  if printf '%s\n' "$UDEV_RULES" | sudo tee "$UDEV_RULES_FILE" >/dev/null \
+    && sudo udevadm control --reload-rules \
+    && sudo udevadm trigger --subsystem-match=usb --action=change; then
+    echo "udev rules installed. Replug the phone if it is already connected." >&2
+  else
+    echo "WARNING: could not install udev rules; USB access may fail." >&2
+  fi
+}
+
+install_udev_rules
 mkdir -p "$HOME/.android"
 
 # If the first arg is a directory, mount it as /workspace and drop it from the

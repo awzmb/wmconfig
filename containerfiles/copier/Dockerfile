@@ -1,11 +1,11 @@
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54 AS build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS build
 
 RUN apk add --no-cache python3 uv curl
 RUN VERSION=$(curl -fsSL https://api.github.com/repos/copier-org/copier/releases/latest | grep '"tag_name"' | cut -d'"' -f4 | sed 's/^v//') && \
   uv venv /opt/venv && \
   VIRTUAL_ENV=/opt/venv uv pip install --no-cache "copier==${VERSION}"
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
 
 RUN apk add --no-cache \
   python3 \

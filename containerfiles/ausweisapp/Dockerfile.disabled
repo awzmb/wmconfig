@@ -2,7 +2,7 @@
 
 # Build stage: compile AusweisApp + its bundled Qt, plus two libs Wolfi
 # doesn't package (xcb-util-cursor for the Qt xcb plugin, ccid for pcscd).
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54 AS build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS build
 
 ENV VERSION=2.5.4
 
@@ -46,7 +46,7 @@ RUN wget -q https://github.com/Governikus/AusweisApp/releases/download/${VERSION
 
 
 # Runtime stage
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
 
 ENV QT_PLUGIN_PATH=/home/ausweisapp/libs/plugins
 
