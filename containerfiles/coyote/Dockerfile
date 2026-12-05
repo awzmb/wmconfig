@@ -1,4 +1,4 @@
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7 AS build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54 AS build
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -20,7 +20,7 @@ RUN ARCH=$(uname -m) && \
   mv /download/coyote /usr/local/bin && \
   chmod +x /usr/local/bin/coyote
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:f451ed0bb366a673c00f8c785c525714aee443096c7e2376b7b98aa0b74c88d7
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
 
 COPY --from=build /usr/local/bin/coyote /bin/coyote
 

@@ -1,4 +1,4 @@
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:918a593b8268c222afd4e2c4f06860ac984e60719b4697e4c71d796bc8fcd042 AS build
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54 AS build
 
 RUN apk add --no-cache ca-certificates curl unzip
 
@@ -11,7 +11,7 @@ RUN mkdir -p /opt/android-sdk && cd /opt/android-sdk \
   && curl -fsSL -o clt.zip "${CMDLINE_TOOLS_URL}" && unzip -q clt.zip && rm clt.zip \
   && mv cmdline-tools latest
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:918a593b8268c222afd4e2c4f06860ac984e60719b4697e4c71d796bc8fcd042
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
 
 RUN apk add --no-cache \
   bash \
