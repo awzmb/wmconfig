@@ -23,21 +23,35 @@ RUN git clone -q https://github.com/bkerler/edl /opt/edl && cd /opt/edl \
   && python3.12 -m venv /opt/edl/.venv \
   && /opt/edl/.venv/bin/pip install -q --no-cache-dir -r requirements.txt -e .
 
+# ponytail: Wolfi has no usbutils package, so build lsusb from source
+ARG USBUTILS_REF=v020
+RUN apk add --no-cache meson ninja-build pkgconf libusb-dev libudev-dev \
+  && git -c advice.detachedHead=false clone -q --depth 1 -b "${USBUTILS_REF}" https://github.com/gregkh/usbutils /tmp/usbutils \
+  && cd /tmp/usbutils && meson setup build && ninja -C build lsusb \
+  && install -D build/lsusb /opt/usbutils/lsusb
+
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
 
 RUN apk add --no-cache \
   bash \
+  build-base \
   ca-certificates \
   curl \
   glibc \
+  libudev \
   libusb \
   openjdk-21-default-jdk \
   python-3.12 \
+  # ponytail: compiler + headers so scripts like flash_nx809j_stock.sh can build pylzma at runtime
+  python-3.12-dev \
   unzip \
-  zip
+  zip \
+  uv
 
 COPY --from=build /opt/android-sdk /opt/android-sdk
 COPY --from=build /opt/edl /opt/edl
+COPY --from=build /opt/usbutils/lsusb /usr/bin/lsusb
+COPY --chmod=755 flash_nx809j_stock.sh /usr/local/bin/flash_nx809j_stock.sh
 
 ENV ANDROID_HOME=/opt/android-sdk \
   ANDROID_SDK_ROOT=/opt/android-sdk \
