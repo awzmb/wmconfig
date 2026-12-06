@@ -74,10 +74,10 @@ RUN set -eu; \
   *) echo "Unsupported architecture ${ARCH}" >&2; exit 1 ;; \
   esac; \
   TMP_DIR=$(mktemp -d); \
-  VERSION=$(curl -s https://releases.hashicorp.com/terraform-ls/ | grep terraform-ls/ | sed 's/<[^>]*>//g;s/terraform-ls_//g' | tr -s '\t' ' ' | sort -r | head -n 1 | cut -c 2-); \
-  ARCHIVE="terraform-ls_${VERSION}_$(uname -s | tr '[:upper:]' '[:lower:]')_${ARCH}.zip"; \
-  curl -L --output "${TMP_DIR}/${ARCHIVE}" --url "https://releases.hashicorp.com/terraform-ls/${VERSION}/${ARCHIVE}"; \
-  unzip "${TMP_DIR}/${ARCHIVE}" -d "${TMP_DIR}"; \
+  URL=$(curl -fsSL https://api.releases.hashicorp.com/v1/releases/terraform-ls/latest \
+  | jq -er --arg arch "${ARCH}" '.builds[] | select(.os == "linux" and .arch == $arch) | .url'); \
+  curl -fsSL --output "${TMP_DIR}/terraform-ls.zip" "${URL}"; \
+  unzip "${TMP_DIR}/terraform-ls.zip" -d "${TMP_DIR}"; \
   mv "${TMP_DIR}/terraform-ls" /usr/bin/terraform-ls; \
   chmod +x /usr/bin/terraform-ls; \
   rm -rf "${TMP_DIR}"; \
