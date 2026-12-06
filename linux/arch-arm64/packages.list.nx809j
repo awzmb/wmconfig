@@ -21,7 +21,6 @@ virt-manager
 virt-viewer
 libvirt
 dnsmasq
-edk2-ovmf
 swtpm
 
 # Desktop
@@ -97,7 +96,6 @@ gammastep
 wl-clip-persist
 wl-clipboard
 yank
-rofi-wayland
 dunst
 pass
 pass-otp
@@ -106,10 +104,8 @@ otf-font-awesome
 awesome-terminal-fonts
 
 # Gaming
-steam
 gamemode
 lutris
-mangohud
 moonlight-qt
 
 # Camera
@@ -125,4 +121,3 @@ pipewire-session-manager
 pipewire-v4l2
 pipewire-session-manager
 pipewire-ffado
-wlrobs-hg
