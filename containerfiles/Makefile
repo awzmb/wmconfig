@@ -4,6 +4,11 @@ DIRS := $(wildcard */Dockerfile)
 # Extract the names of the directories
 IMAGES := $(patsubst %/Dockerfile,%,$(DIRS))
 
+# android-tools has no arm64 build (uname -m: aarch64 on Linux, arm64 on macOS)
+ifneq ($(filter aarch64 arm64,$(shell uname -m)),)
+IMAGES := $(filter-out android-tools,$(IMAGES))
+endif
+
 # Default target to build all images
 all: $(IMAGES)
 
