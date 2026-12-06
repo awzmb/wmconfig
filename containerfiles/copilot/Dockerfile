@@ -21,10 +21,11 @@ RUN set -eux; \
   cd /tmp/passt; \
   case "$(git rev-parse HEAD)" in "${PASST_VERSION##*.}"*) ;; \
   *) echo "passt ${PASST_VERSION} does not point at commit ${PASST_VERSION##*.}" >&2; exit 1 ;; esac; \
-  make -j"$(nproc)" VERSION="${PASST_VERSION}" passt passt.avx2 pasta pasta.avx2; \
+  BINS="passt pasta"; \
+  if [ "$(uname -m)" = x86_64 ]; then BINS="$BINS passt.avx2 pasta.avx2"; fi; \
+  make -j"$(nproc)" VERSION="${PASST_VERSION}" $BINS; \
   mkdir -p /out; \
-  install -m755 passt passt.avx2 /out/; \
-  cp -d pasta pasta.avx2 /out/
+  cp -d $BINS /out/
 
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS build
 
@@ -100,7 +101,8 @@ COPY --from=build /usr/bin/copilot /usr/bin/copilot
 COPY --from=build /usr/bin/kyverno /usr/bin/kyverno
 
 # pasta binaries built in the stage above. passt prefers the AVX2 variant at
-# runtime and falls back to the baseline build, so both ship; pasta/pasta.avx2
+# runtime and falls back to the baseline build, so both ship on x86_64 (AVX2
+# is x86-only, arm64 gets the baseline only); pasta/pasta.avx2
 # are symlinks (argv[0] selects the mode).
 COPY --from=pasta-build /out/ /usr/bin/
 

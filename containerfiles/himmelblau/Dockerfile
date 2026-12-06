@@ -59,8 +59,10 @@ RUN cat > /etc/krb5.conf <<'EOF'
 EOF
 
 
-COPY --from=builder /usr/lib/x86_64-linux-gnu/libunistring.so.2.2.0 /usr/lib/x86_64-linux-gnu/
-RUN ln -s /usr/lib/x86_64-linux-gnu/libunistring.so.2.2.0 /usr/lib/x86_64-linux-gnu/libunistring.so.2
+# Glob over the multiarch triplet (x86_64-linux-gnu, aarch64-linux-gnu, ...);
+# ldconfig creates the libunistring.so.2 soname link.
+COPY --from=builder /usr/lib/*-linux-gnu/libunistring.so.2.2.0 /usr/local/lib/
+RUN ldconfig
 
 # Copy the built binaries from the builder stage
 COPY --from=builder /app/target/release/aad-tool /usr/local/bin/
