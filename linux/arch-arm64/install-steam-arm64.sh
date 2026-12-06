@@ -6,7 +6,8 @@
 # - x86_64 Linux games: Steam ships its own FEX. It needs an x86_64 rootfs at
 #   /usr/share/guestos/fex-mesa, so FEX's official Arch SquashFS is extracted
 #   to ~/.local/share/fex-emu/RootFS/ArchLinux and linked there.
-# - Windows games: use an arm64 Proton build (e.g. GE-Proton aarch64).
+# - Windows games: the latest GE-Proton aarch64 build is installed into
+#   ~/.local/share/Steam/compatibilitytools.d (older copies are replaced).
 #
 # Modeled after Armbian's module_steam (armbian/configng). Run as the desktop
 # user, not as root; sudo is used for pacman and the few system-wide links.
@@ -16,11 +17,14 @@ STEAM_CDN="https://client-update.steamstatic.com"
 FEX_LINKS="https://rootfs.fex-emu.gg/RootFS_links.json"
 FEX_GUEST_PATH="/usr/share/guestos/fex-mesa"
 LIBVPX_LINK="/usr/lib/libvpx.so.6"
+PROTON_GE_API="https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest"
+PROTON_GE_GLOB="GE-Proton*-aarch64"
 PACKAGES=(curl jq libarchive squashfs-tools xxhash ibus libva openal libvpx)
 
 STEAM_ROOT="$HOME/.local/share/Steam"
 STEAM_DOT="$HOME/.steam"
 STEAM_CLIENT="$STEAM_ROOT/steamrtarm64/steam"
+STEAM_COMPAT="$STEAM_ROOT/compatibilitytools.d"
 DESKTOP_FILE="$HOME/.local/share/applications/steam.desktop"
 ENV_FILE="$HOME/.config/environment.d/steam-fex.conf"
 FEX_ROOT="$HOME/.local/share/fex-emu/RootFS"
@@ -39,12 +43,12 @@ usage() {
 Usage: ${0##*/} [options]
 
 Install Valve's native ARM64 Steam client on Arch Linux ARM.
-Running it again updates the FEX rootfs; the client updates itself.
+Running it again updates the FEX rootfs and GE-Proton; the client updates itself.
 
 Options:
   -b, --beta          Use the public beta client channel instead of stable
   -n, --no-bootstrap  Skip the first 'steam -deckard -exitsteam' run
-  -u, --uninstall     Remove client, FEX rootfs and launcher; keep games and userdata
+  -u, --uninstall     Remove client, GE-Proton, FEX rootfs and launcher; keep games and userdata
   -p, --purge         Like --uninstall, but also delete ~/.local/share/Steam and ~/.steam
   -y, --yes           Do not ask for confirmation
   -h, --help          Show this help
@@ -142,7 +146,7 @@ install_client() {
         chmod +x "$STEAM_CLIENT"
     fi
 
-    mkdir -p "$STEAM_ROOT/package" "$STEAM_DOT" "$STEAM_ROOT/compatibilitytools.d"
+    mkdir -p "$STEAM_ROOT/package" "$STEAM_DOT" "$STEAM_COMPAT"
     if [[ $CHANNEL == beta ]]; then
         printf 'publicbeta\n' >"$STEAM_ROOT/package/beta"
     fi
@@ -201,6 +205,40 @@ install_fex_rootfs() {
     mv "$staging" "$FEX_DEST"
     printf '%s\n' "$hash" >"$FEX_MARKER"
     link_fex_rootfs
+}
+
+remove_proton_ge() {
+    local keep=${1:-} dir
+    for dir in "$STEAM_COMPAT"/$PROTON_GE_GLOB; do
+        [[ -d $dir && $dir != "$keep" ]] || continue
+        log "Removing ${dir##*/}"
+        rm -rf "$dir"
+    done
+}
+
+install_proton_ge() {
+    local url name dir expected
+    url=$(curl -fsSL --retry 5 --retry-delay 2 "$PROTON_GE_API" |
+        jq -r '[.assets[].browser_download_url | select(endswith("-aarch64.tar.gz"))][0] // empty') || true
+    [[ -n $url ]] || die "failed to resolve the latest GE-Proton aarch64 release"
+    name=${url##*/}
+    dir="$STEAM_COMPAT/${name%.tar.gz}"
+
+    if [[ -d $dir ]]; then
+        log "${dir##*/} is up to date"
+    else
+        log "Downloading $name"
+        fetch "$url" "$WORK/$name"
+        fetch "${url%.tar.gz}.sha512sum" "$WORK/$name.sha512sum"
+        expected=$(awk 'NR == 1 {print $1}' "$WORK/$name.sha512sum")
+        [[ -n $expected && $(sha512sum "$WORK/$name" | awk '{print $1}') == "$expected" ]] \
+            || die "checksum mismatch for $name"
+        mkdir -p "$STEAM_COMPAT"
+        tar -xf "$WORK/$name" -C "$STEAM_COMPAT"
+        [[ -d $dir ]] || die "expected $dir after extracting $name"
+        log "Installed ${dir##*/}"
+    fi
+    remove_proton_ge "$dir"
 }
 
 write_desktop() {
@@ -276,12 +314,13 @@ do_install() {
     libvpx_shim
     install_client
     install_fex_rootfs
+    install_proton_ge
     write_desktop
     [[ $BOOTSTRAP -eq 1 ]] && bootstrap
 
     log "Done. Launch Steam from your desktop menu and sign in."
     log "The first game launch downloads Steam Linux Runtime 4.0 (arm64)."
-    log "For Windows games install an arm64 Proton (e.g. GE-Proton *-aarch64) into $STEAM_ROOT/compatibilitytools.d"
+    log "For Windows games restart Steam and pick GE-Proton as the compatibility tool."
 }
 
 do_uninstall() {
@@ -290,12 +329,13 @@ do_uninstall() {
     if [[ $purge -eq 1 ]]; then
         confirm "Delete Steam, ALL installed games and userdata in $STEAM_ROOT?" || die "aborted"
     else
-        confirm "Remove the Steam client, FEX rootfs and launcher (games and userdata are kept)?" || die "aborted"
+        confirm "Remove the Steam client, GE-Proton, FEX rootfs and launcher (games and userdata are kept)?" || die "aborted"
     fi
 
     log "Removing Steam client and launcher"
     rm -rf "$STEAM_ROOT/steamrtarm64" "$STEAM_ROOT/linuxarm64" "$STEAM_ROOT/package/beta"
     rmdir "$STEAM_ROOT/package" 2>/dev/null || true
+    remove_proton_ge
     local link
     for link in "$STEAM_DOT/steam" "$STEAM_DOT/root" "$STEAM_DOT/sdkarm64"; do
         [[ -L $link ]] && rm -f "$link"
