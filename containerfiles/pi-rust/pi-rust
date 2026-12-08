@@ -1,0 +1,15 @@
+#!/bin/sh
+
+# pi reads ~/.pi/agent; kept on the host in ~/.config/pi.
+mkdir -p "$HOME/.config/pi"
+
+podman run --rm -it \
+  --user "$(id -u):$(id -g)" \
+  --userns=keep-id \
+  --device /dev/fuse \
+  --device /dev/net/tun \
+  --volume "$HOME/.config/pi:/home/$(whoami)/.pi:z" \
+  --volume "$(pwd):/home/$(whoami)/workspace:z" \
+  --workdir "/home/$(whoami)/workspace" \
+  --env TERM \
+  localhost/pi-rust:latest "$@"

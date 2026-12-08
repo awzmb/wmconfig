@@ -1,0 +1,13 @@
+#!/bin/sh
+
+# copilot reads ~/.copilot; kept on the host in ~/.config/copilot.
+podman run --rm -it \
+  --user "$(id -u):$(id -g)" \
+  --userns=keep-id \
+  --device /dev/fuse \
+  --device /dev/net/tun \
+  --volume "$HOME/.config/copilot:/home/$(whoami)/.copilot:z" \
+  --volume "$(pwd):/home/$(whoami)/workspace:z" \
+  --workdir "/home/$(whoami)/workspace" \
+  --env=TERM=$(echo ${TERM}) \
+  localhost/copilot:latest "$@"
