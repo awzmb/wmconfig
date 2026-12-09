@@ -114,14 +114,20 @@ COPY --from=build /usr/bin/pi /usr/bin/pi
 COPY --from=build /usr/bin/kyverno /usr/bin/kyverno
 COPY --from=build /usr/bin/github-mcp-server /usr/bin/github-mcp-server
 
-# Wrapper pi launches for the GitHub MCP server. The token comes from
-# GITHUB_TOKEN, injected by the pi-rust launcher (defaults to the token of pi's
-# Copilot login). --read-only hides every write tool regardless of what the
-# token itself would allow.
+# Wrapper pi launches for the GitHub MCP server. An explicit GITHUB_TOKEN (e.g.
+# a fine-grained read-only PAT passed through by the launcher) wins; otherwise
+# the GitHub token of pi's Copilot login is read from auth.json at every start,
+# so a /login github-copilot after container start is picked up on reconnect.
+# That token belongs to the Copilot GitHub App and carries no OAuth scopes.
+# --read-only hides every write tool regardless of what the token would allow.
 RUN tee /usr/bin/github-mcp <<'EOF' && chmod +x /usr/bin/github-mcp
 #!/bin/sh
 if [ -z "${GITHUB_TOKEN:-}" ]; then
-  echo "github-mcp: GITHUB_TOKEN is not set - start the container via the pi-rust launcher" >&2
+  AUTH_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/auth.json"
+  GITHUB_TOKEN=$(jq -r '."github-copilot".refresh // empty | select(test("^gh[a-z]_"))' "$AUTH_JSON" 2>/dev/null)
+fi
+if [ -z "${GITHUB_TOKEN:-}" ]; then
+  echo "github-mcp: no GITHUB_TOKEN and no Copilot login - run /login github-copilot in pi, then reconnect" >&2
   exit 1
 fi
 GITHUB_PERSONAL_ACCESS_TOKEN="$GITHUB_TOKEN" exec github-mcp-server stdio --read-only "$@"

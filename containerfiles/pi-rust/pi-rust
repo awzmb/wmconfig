@@ -3,21 +3,10 @@
 # pi reads ~/.pi/agent; kept on the host in ~/.config/pi.
 mkdir -p "$HOME/.config/pi"
 
-# GitHub MCP token. Unless GITHUB_TOKEN is already exported (e.g. a fine-grained
-# read-only PAT for private repos), reuse the GitHub token from pi's Copilot
-# login. That token belongs to the Copilot GitHub App and carries no OAuth
-# scopes: it can read public GitHub data only, never write. The MCP server is
-# additionally started with --read-only.
-if [ -z "${GITHUB_TOKEN:-}" ]; then
-  AUTH_JSON="$HOME/.config/pi/agent/auth.json"
-  if [ -r "$AUTH_JSON" ]; then
-    GITHUB_TOKEN=$(grep -o '"refresh"[[:space:]]*:[[:space:]]*"gh[a-z]_[A-Za-z0-9_]*"' "$AUTH_JSON" \
-      | head -n1 | sed 's/.*"\(gh[a-z]_[A-Za-z0-9_]*\)"$/\1/')
-  fi
-  [ -n "${GITHUB_TOKEN:-}" ] && export GITHUB_TOKEN \
-    || echo "warn: no GITHUB_TOKEN and no Copilot login - GitHub MCP disabled. Run /login github-copilot in pi." >&2
-fi
-
+# GitHub MCP token: an exported GITHUB_TOKEN (e.g. a fine-grained read-only PAT
+# for private repos) is passed through. Without it, the github-mcp wrapper in
+# the image falls back to the token of pi's Copilot login (read-only, public
+# data only).
 podman run --rm -it \
   --user "$(id -u):$(id -g)" \
   --userns=keep-id \
