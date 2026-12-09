@@ -51,6 +51,19 @@ RUN set -eux; \
   tar xzf "${F}" kyverno; \
   install -m755 kyverno /usr/bin/kyverno
 
+# github-mcp-server (GitHub's official MCP server, stdio transport): same
+# unpinned latest-release + checksum pattern as kyverno.
+RUN set -eux; \
+  case "$(uname -m)" in x86_64) ARCH=x86_64 ;; aarch64) ARCH=arm64 ;; *) echo "unsupported arch" >&2; exit 1 ;; esac; \
+  TAG=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/github/github-mcp-server/releases/latest); \
+  TAG=${TAG##*/}; \
+  F="github-mcp-server_Linux_${ARCH}.tar.gz"; \
+  cd /tmp; \
+  curl -fsSLO "https://github.com/github/github-mcp-server/releases/download/${TAG}/${F}"; \
+  curl -fsSL "https://github.com/github/github-mcp-server/releases/download/${TAG}/github-mcp-server_${TAG#v}_checksums.txt" | grep " ${F}\$" | sha256sum -c -; \
+  tar xzf "${F}" github-mcp-server; \
+  install -m755 github-mcp-server /usr/bin/github-mcp-server
+
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
 
 RUN apk add --no-cache \
@@ -99,6 +112,20 @@ RUN apk add --no-cache \
 
 COPY --from=build /usr/bin/pi /usr/bin/pi
 COPY --from=build /usr/bin/kyverno /usr/bin/kyverno
+COPY --from=build /usr/bin/github-mcp-server /usr/bin/github-mcp-server
+
+# Wrapper pi launches for the GitHub MCP server. The token comes from
+# GITHUB_TOKEN, injected by the pi-rust launcher (defaults to the token of pi's
+# Copilot login). --read-only hides every write tool regardless of what the
+# token itself would allow.
+RUN tee /usr/bin/github-mcp <<'EOF' && chmod +x /usr/bin/github-mcp
+#!/bin/sh
+if [ -z "${GITHUB_TOKEN:-}" ]; then
+  echo "github-mcp: GITHUB_TOKEN is not set - start the container via the pi-rust launcher" >&2
+  exit 1
+fi
+GITHUB_PERSONAL_ACCESS_TOKEN="$GITHUB_TOKEN" exec github-mcp-server stdio --read-only "$@"
+EOF
 
 # pasta binaries built in the stage above. passt prefers the AVX2 variant at
 # runtime and falls back to the baseline build, so both ship on x86_64 (AVX2
@@ -228,6 +255,17 @@ if [ ! -e /dev/fuse ]; then
 fi
 if [ ! -e /dev/net/tun ]; then
   echo "warn: /dev/net/tun missing - pasta cannot create a netns, nested containers need --network host. Pass --device /dev/net/tun." >&2
+fi
+# ~/.pi is bind-mounted from the host, so the MCP config cannot be baked into
+# the image. Register the GitHub server once if mcp.json lacks it.
+# Opt out with PI_GITHUB_MCP=0.
+if [ "${PI_GITHUB_MCP:-1}" != 0 ]; then
+  MCP_JSON="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/mcp.json"
+  if ! jq -e '.mcpServers.github' "$MCP_JSON" >/dev/null 2>&1; then
+    pi mcp add github \
+      --description "GitHub: repos, issues, pull requests, actions, code search" \
+      -- github-mcp >/dev/null || echo "warn: could not register GitHub MCP server" >&2
+  fi
 fi
 exec pi "$@"
 EOF
