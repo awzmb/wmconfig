@@ -90,6 +90,7 @@ RUN apk add --no-cache \
   kustomize \
   cmake \
   openssl \
+  ripgrep \
   jq \
   yq \
   uv \

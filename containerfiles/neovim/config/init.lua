@@ -82,7 +82,7 @@ local servers = {
   "pyright",
   "gopls",
   "rust_analyzer",
-  "terraformls",
+  "tofu_ls",
   "lua_ls",
   "yamlls",
   "dockerls",
@@ -105,7 +105,7 @@ local linters = {
 -- to the mason package name (e.g., "lua-language-server") for installation.
 local mason_pkg_map = {
   ["lua_ls"] = "lua-language-server",
-  ["terraformls"] = "terraform-ls",
+  ["tofu_ls"] = "tofu-ls",
   ["helm_ls"] = "helm-ls",
   ["rust_analyzer"] = "rust-analyzer",
 }
@@ -607,7 +607,14 @@ require("lazy").setup({
       },
     },
   },
-  { "hashivim/vim-terraform",         ft = "terraform" },
+  {
+    "hashivim/vim-terraform",
+    ft = "terraform",
+    init = function()
+      -- Use OpenTofu for :Terraform / fmt instead of the terraform binary
+      vim.g.terraform_binary_path = "tofu"
+    end,
+  },
   { "towolf/vim-helm",                ft = "helm" },
   { "pearofducks/ansible-vim",        ft = "ansible" },
   { "mracos/mermaid.vim",             ft = "mermaid" },

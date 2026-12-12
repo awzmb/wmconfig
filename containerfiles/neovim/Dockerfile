@@ -59,29 +59,28 @@ RUN apk add --no-cache \
   rustup \
   # --- Language Support: Golang (gopls installed by Mason below) ---
   go \
-  # --- Language Support: Terraform/Terragrunt ---
+  # --- Language Support: OpenTofu/Terragrunt ---
   opentofu \
   terragrunt
 
-# terraform-ls: install the latest release from HashiCorp directly (Mason's
-# prebuilt musl binary is unreliable on Wolfi). Runs as root -> /usr/bin.
+# tofu-ls: install the latest OpenTofu language server release from GitHub
+# directly (keeps it consistent with the system toolchain on Wolfi). Runs as
+# root -> /usr/bin.
 RUN set -eu; \
   ARCH=$(uname -m); \
   case ${ARCH} in \
-  arm|armv6l|armv7l) ARCH=arm ;; \
   arm64|aarch64|armv8l) ARCH=arm64 ;; \
-  amd64|x86_64) ARCH=amd64 ;; \
+  amd64|x86_64) ARCH=x86_64 ;; \
   *) echo "Unsupported architecture ${ARCH}" >&2; exit 1 ;; \
   esac; \
   TMP_DIR=$(mktemp -d); \
-  URL=$(curl -fsSL https://api.releases.hashicorp.com/v1/releases/terraform-ls/latest \
-  | jq -er --arg arch "${ARCH}" '.builds[] | select(.os == "linux" and .arch == $arch) | .url'); \
-  curl -fsSL --output "${TMP_DIR}/terraform-ls.zip" "${URL}"; \
-  unzip "${TMP_DIR}/terraform-ls.zip" -d "${TMP_DIR}"; \
-  mv "${TMP_DIR}/terraform-ls" /usr/bin/terraform-ls; \
-  chmod +x /usr/bin/terraform-ls; \
+  curl -fsSL --output "${TMP_DIR}/tofu-ls.tar.gz" \
+  "https://github.com/opentofu/tofu-ls/releases/latest/download/tofu-ls_Linux_${ARCH}.tar.gz"; \
+  tar -xzf "${TMP_DIR}/tofu-ls.tar.gz" -C "${TMP_DIR}" tofu-ls; \
+  mv "${TMP_DIR}/tofu-ls" /usr/bin/tofu-ls; \
+  chmod +x /usr/bin/tofu-ls; \
   rm -rf "${TMP_DIR}"; \
-  terraform-ls --version
+  tofu-ls --version
 
 # tree-sitter CLI: the wolfi `tree-sitter` apk ships only the C library, not
 # the Rust CLI binary that nvim-treesitter's `main` branch shells out to
