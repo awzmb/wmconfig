@@ -1,9 +1,42 @@
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+# Wolfi no longer ships an istioctl package, so fetch the upstream release.
+# Single pinned base so updatecli generates exactly one pipeline per file
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:4e576f566f8cc4dba371eeb9fc83e919c39287a4ef70262ae1ecf02067db224d AS wolfi-base
+
+FROM wolfi-base AS build
+
+RUN apk add --no-cache ca-certificates curl
+
+# The version is whatever GitHub's "latest release" redirects to (this avoids
+# the rate-limited API).
+# The checksum comes from the same release, so it guards against a corrupted
+# download rather than a compromised release.
+RUN set -eux; \
+  case "$(uname -m)" in \
+  x86_64|amd64) ARCH=amd64 ;; \
+  aarch64|arm64) ARCH=arm64 ;; \
+  *) echo "Unsupported architecture $(uname -m)" >&2; exit 1 ;; \
+  esac; \
+  ISTIO_VERSION="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/istio/istio/releases/latest)"; \
+  ISTIO_VERSION="${ISTIO_VERSION##*/}"; \
+  case "${ISTIO_VERSION}" in [0-9]*.[0-9]*.[0-9]*) ;; \
+  *) echo "Could not resolve latest istio version: '${ISTIO_VERSION}'" >&2; exit 1 ;; esac; \
+  ARCHIVE="istioctl-${ISTIO_VERSION}-linux-${ARCH}.tar.gz"; \
+  URL="https://github.com/istio/istio/releases/download/${ISTIO_VERSION}"; \
+  cd /tmp; \
+  curl -fsSLO "${URL}/${ARCHIVE}"; \
+  curl -fsSLO "${URL}/${ARCHIVE}.sha256"; \
+  sha256sum -c "${ARCHIVE}.sha256"; \
+  tar -xzf "${ARCHIVE}" istioctl; \
+  install -m 0755 istioctl /usr/bin/istioctl; \
+  istioctl version --remote=false
+
+FROM wolfi-base
 
 RUN apk add --no-cache \
   kubectl \
-  istioctl \
   gke-gcloud-auth-plugin
+
+COPY --from=build /usr/bin/istioctl /usr/bin/istioctl
 
 ARG USER_ID=1000
 ARG GROUP_ID=1000

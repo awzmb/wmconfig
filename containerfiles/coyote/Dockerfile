@@ -1,4 +1,7 @@
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS build
+# Single pinned base so updatecli generates exactly one pipeline per file
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:4e576f566f8cc4dba371eeb9fc83e919c39287a4ef70262ae1ecf02067db224d AS wolfi-base
+
+FROM wolfi-base AS build
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -20,7 +23,7 @@ RUN ARCH=$(uname -m) && \
   mv /download/coyote /usr/local/bin && \
   chmod +x /usr/local/bin/coyote
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+FROM wolfi-base
 
 COPY --from=build /usr/local/bin/coyote /bin/coyote
 

@@ -19,4 +19,4 @@ $(IMAGES):
 .PHONY: all $(IMAGES)
 
 update:
-	podman run --rm -it --user $(id -u):$(id -g) --volume "${PWD}":/workspace:Z --workdir /workspace ghcr.io/updatecli/updatecli:latest apply
+	podman run --rm -it --user $(id -u):$(id -g) --volume "${PWD}":/workspace:Z --workdir /workspace ghcr.io/updatecli/updatecli:latest pipeline apply

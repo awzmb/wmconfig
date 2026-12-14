@@ -1,6 +1,9 @@
 # pasta (passt) - rootless network backend for nested podman.# Wolfi has no passt package and podman >= 6.0 dropped slirp4netns support, so
 # build it from upstream.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS pasta-build
+# Single pinned base so updatecli generates exactly one pipeline per file
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:4e576f566f8cc4dba371eeb9fc83e919c39287a4ef70262ae1ecf02067db224d AS wolfi-base
+
+FROM wolfi-base AS pasta-build
 
 # Upstream lives on passt.top, not GitHub, so Renovate tracks it via git-tags
 # (`git ls-remote`). Tags are dates plus the short commit hash, hence the regex
@@ -27,7 +30,7 @@ RUN set -eux; \
   mkdir -p /out; \
   cp -d $BINS /out/
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+FROM wolfi-base
 
 RUN apk add --no-cache \
   ca-certificates \

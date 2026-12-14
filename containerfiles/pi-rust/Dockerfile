@@ -1,6 +1,9 @@
 # pasta (passt) - rootless network backend for nested podman.# Wolfi has no passt package and podman >= 6.0 dropped slirp4netns support, so
 # build it from upstream.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS pasta-build
+# Single pinned base so updatecli generates exactly one pipeline per file
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:4e576f566f8cc4dba371eeb9fc83e919c39287a4ef70262ae1ecf02067db224d AS wolfi-base
+
+FROM wolfi-base AS pasta-build
 
 # Upstream lives on passt.top, not GitHub, so Renovate tracks it via git-tags
 # (`git ls-remote`). Tags are dates plus the short commit hash, hence the regex
@@ -27,7 +30,7 @@ RUN set -eux; \
   mkdir -p /out; \
   cp -d $BINS /out/
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS build
+FROM wolfi-base AS build
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -64,7 +67,7 @@ RUN set -eux; \
   tar xzf "${F}" github-mcp-server; \
   install -m755 github-mcp-server /usr/bin/github-mcp-server
 
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd
+FROM wolfi-base
 
 RUN apk add --no-cache \
   ca-certificates \
@@ -114,6 +117,10 @@ RUN apk add --no-cache \
 COPY --from=build /usr/bin/pi /usr/bin/pi
 COPY --from=build /usr/bin/kyverno /usr/bin/kyverno
 COPY --from=build /usr/bin/github-mcp-server /usr/bin/github-mcp-server
+
+# Describes this container (limits, installed tools, nested podman) to the
+# agent. The entrypoint links it into pi's agent dir at start.
+COPY skills/ /usr/share/pi/skills/
 
 # Wrapper pi launches for the GitHub MCP server. An explicit GITHUB_TOKEN (e.g.
 # a fine-grained read-only PAT passed through by the launcher) wins; otherwise
@@ -272,6 +279,26 @@ if [ "${PI_GITHUB_MCP:-1}" != 0 ]; then
     pi mcp add github \
       --description "GitHub: repos, issues, pull requests, actions, code search" \
       -- github-mcp >/dev/null || echo "warn: could not register GitHub MCP server" >&2
+  fi
+fi
+# Same reason for the description of this container (limits, installed tools,
+# nested podman): link the file baked into the image into the mounted agent
+# dir, so it always matches the image. As APPEND_SYSTEM.md pi appends it to the
+# system prompt of every session. (--append-system-prompt and --skill are no
+# option: placed before a subcommand such as `mcp` they turn it into a prompt.)
+# Only a missing file or an earlier symlink is replaced. If the host has its
+# own APPEND_SYSTEM.md, the file is offered as an on-demand skill instead.
+AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+ENV_SKILL=/usr/share/pi/skills/container-environment
+APPEND="$AGENT_DIR/APPEND_SYSTEM.md"
+SKILL_LINK="$AGENT_DIR/skills/container-environment"
+if [ -f "$ENV_SKILL/SKILL.md" ]; then
+  if [ -L "$APPEND" ] || [ ! -e "$APPEND" ]; then
+    mkdir -p "$AGENT_DIR" && ln -sfn "$ENV_SKILL/SKILL.md" "$APPEND" || echo "warn: could not link $APPEND" >&2
+    # Already in every prompt: do not list it as a skill as well.
+    if [ -L "$SKILL_LINK" ]; then rm -f "$SKILL_LINK"; fi
+  elif [ -L "$SKILL_LINK" ] || [ ! -e "$SKILL_LINK" ]; then
+    mkdir -p "$AGENT_DIR/skills" && ln -sfn "$ENV_SKILL" "$SKILL_LINK" || echo "warn: could not link $SKILL_LINK" >&2
   fi
 fi
 exec pi "$@"
