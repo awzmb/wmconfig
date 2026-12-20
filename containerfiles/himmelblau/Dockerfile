@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Stage 1: Build the Rust application
-FROM rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 as builder
+FROM rust:1.100-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd as builder
 
 WORKDIR /app
 
@@ -25,7 +25,7 @@ RUN git clone https://github.com/himmelblau-idm/himmelblau.git .
 RUN cargo build --release
 
 # Stage 2: Create the final image
-FROM ubuntu:27.04@sha256:158da66495647cbf4d8b6d341dcb76e7d85f97baa4e3e86712817d50692d392c
+FROM ubuntu:27.04@sha256:b64697216c22662a1a233b17efe743e2776cc7f2f01dfa708741ecff17e263a1
 
 WORKDIR /app
 

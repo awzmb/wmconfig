@@ -3,7 +3,7 @@
 # Build stage: compile AusweisApp + its bundled Qt, plus two libs Wolfi
 # doesn't package (xcb-util-cursor for the Qt xcb plugin, ccid for pcscd).
 # Single pinned base so updatecli generates exactly one pipeline per file
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:4e576f566f8cc4dba371eeb9fc83e919c39287a4ef70262ae1ecf02067db224d AS wolfi-base
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:08fde33c72c0d405d41a7176291e445d12572ce9adc8fe494aa0be6e92f826a5 AS wolfi-base
 
 FROM wolfi-base AS build
 
