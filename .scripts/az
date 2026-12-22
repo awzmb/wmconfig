@@ -1,0 +1,55 @@
+#!/bin/sh
+
+# Completion path: az's completer (az.completion.sh ->
+# register-python-argcomplete az) re-execs this wrapper with _ARGCOMPLETE=1 and
+# COMP_LINE/COMP_POINT in the env, and reads the results from fd 8. fd 8 only
+# has to exist *inside* the container: open it there as a dup of stdout, mute
+# the real stdout, and hand the container's stdout to the caller's fd 8 -- no
+# --preserve-fds and no dummy fds 3-7 (podman only passes fds 3..N+2).
+# az's argcomplete would honour _ARGCOMPLETE_STDOUT_FILENAME, but that is a
+# *host* path, so it is deliberately not passed in; if the caller asked for a
+# tempfile (ARGCOMPLETE_USE_TEMPFILES), the container's stdout goes there
+# instead of fd 8. fd 9 (debug) is left unset on purpose: argcomplete falls
+# back to stderr, which is muted. No -t (no TTY during completion).
+# Credentials live in the named podman volume "az-config", mounted at a fixed
+# path with AZURE_CONFIG_DIR pointing at it (not under /home/$(whoami): with
+# --userns=keep-id the container user's homedir need not match, and anything
+# written outside the mount is discarded by --rm). az keeps everything there:
+# MSAL token cache, service principal secrets, azureProfile.json, config and
+# extensions. Named volume, no host path, nothing to keep in sync.
+if [ -n "${_ARGCOMPLETE:-}" ]; then
+  if [ -n "${_ARGCOMPLETE_STDOUT_FILENAME:-}" ]; then
+    exec 8>"$_ARGCOMPLETE_STDOUT_FILENAME"
+  fi
+  exec podman run --rm -i \
+    --user "$(id -u):$(id -g)" \
+    --userns=keep-id \
+    --volume "az-config:/azure-config" \
+    --env=AZURE_CONFIG_DIR=/azure-config \
+    --env _ARGCOMPLETE --env _ARGCOMPLETE_SHELL --env _ARGCOMPLETE_IFS \
+    --env _ARGCOMPLETE_DFS --env _ARGCOMPLETE_SUPPRESS_SPACE \
+    --env _ARGCOMPLETE_COMP_WORDBREAKS --env COMP_LINE --env COMP_POINT \
+    --env COMP_TYPE \
+    --entrypoint /bin/sh \
+    localhost/az:latest -c 'exec az "$@" 8>&1 1>/dev/null 2>/dev/null' \
+    az "$@" >&8
+fi
+
+# -t only when stdin is a real terminal; piped/non-TTY callers (scripts,
+# $(az ...), CI) otherwise get "input device is not a TTY".
+[ -t 0 ] && TTY=-t || TTY=
+
+# Bind-mount sources must exist. ~/.kube receives "az aks get-credentials",
+# ~/.ssh is used by "az ssh", "az vm create --generate-ssh-keys" and
+# "az aks create".
+mkdir -p "$HOME/.kube"
+mkdir -p -m 700 "$HOME/.ssh"
+
+podman run --rm -i $TTY \
+  --user "$(id -u):$(id -g)" \
+  --userns=keep-id \
+  --volume "az-config:/azure-config" \
+  --env=AZURE_CONFIG_DIR=/azure-config \
+  --volume "$(pwd):/workspace" \
+  --workdir "/workspace" \
+  localhost/az:latest "$@"
