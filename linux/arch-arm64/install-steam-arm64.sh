@@ -1,68 +1,92 @@
 #!/usr/bin/env bash
-# Install Valve's native ARM64 Steam client on Arch Linux ARM (aarch64).
+# Set up Steam on Denial Mobile (Arch Linux ARM, aarch64) from Denial's own
+# packages (repository [denial-phone], https://github.com/denialwm/denial-gaming):
 #
-# - Steam client: bins_linuxarm64_linuxarm64 from Valve's linux_arm64_publicbeta
-#   manifest, extracted to ~/.local/share/Steam. The client updates itself
-#   afterwards. Stable lacks the arm64 Steam Runtime, so this branch is required.
-# - x86_64 Linux games: Steam ships its own FEX. It needs an x86_64 rootfs at
-#   /usr/share/guestos/fex-mesa, so FEX's official Arch SquashFS is extracted
-#   to ~/.local/share/fex-emu/RootFS/ArchLinux and linked there.
-# - Windows games: the latest GE-Proton aarch64 build is installed into
-#   ~/.local/share/Steam/compatibilitytools.d (older copies are replaced).
+# - denial-steam: /usr/bin/steam. Installs Valve's ARM64 client into
+#   ~/.local/share/Steam on first start (stable branch; GTK 2 and the tray
+#   libraries from Valve's arm64 Steam Runtime), makes the ~/.steam links
+#   (sdk64 and sdk32 too: without them Proton's lsteamclient asserts) and
+#   loads ntsync at boot.
+# - denial-fex-guestos (dependency): the x86 root Steam's FEX tool runs games
+#   in. FEX's ArchLinux EroFS image (2.2 GB), fetched by a systemd service and
+#   mounted read-only at /usr/share/guestos/fex-mesa.
+# - denial-fex-steam: "Proton (Denial FEX)" in a game's Compatibility menu:
+#   Denial's patched FEX in place of Steam's own FEX tool.
+# - denial-gaming: denial-fex (binfmt), denial-wine, denial-dxvk,
+#   denial-vkd3d-proton, denial-ffx and denial-wine-prefix, for Windows
+#   programs outside Steam. Steam's Proton brings its own DXVK.
 #
-# Modeled after Armbian's module_steam (armbian/configng). Run as the desktop
-# user, not as root; sudo is used for pacman and the few system-wide links.
+# Earlier versions of this script installed all of that by hand (beta client
+# run through pv-run.sh, an unpacked FEX rootfs linked from $HOME, GE-Proton
+# aarch64, a libvpx link). Those pieces are removed first: the rootfs link
+# would block denial-fex-guestos, and the old desktop entry would shadow
+# /usr/bin/steam. Games, userdata and the Steam configuration are kept.
+#
+# Run as the desktop user, not as root; sudo is used for pacman and systemd.
 set -euo pipefail
 
-STEAM_CDN="https://client-update.steamstatic.com"
-# Only this branch ships the arm64 Steam Runtime (steamrtarm64/pv-runtime);
-# without it the client runs on the host and fails to load steamui.so (gtk2).
-# The client replaces branch names without a "linux_arm64_" prefix (e.g.
-# "publicbeta") with a hardcoded branch that currently matches stable.
-STEAM_BRANCH="linux_arm64_publicbeta"
-FEX_LINKS="https://rootfs.fex-emu.gg/RootFS_links.json"
-FEX_GUEST_PATH="/usr/share/guestos/fex-mesa"
-LIBVPX_LINK="/usr/lib/libvpx.so.6"
-PROTON_GE_API="https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest"
-PROTON_GE_GLOB="GE-Proton*-aarch64"
-PACKAGES=(curl jq libarchive squashfs-tools xxhash ibus libva openal libvpx)
+PACKAGES=(denial-steam denial-fex-steam denial-gaming)
+# denial-steam's optional dependencies: the client is an X11 program.
+EXTRA_PACKAGES=(xorg-xwayland libnotify)
 
-STEAM_ROOT="$HOME/.local/share/Steam"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+STEAM_ROOT="$DATA_HOME/Steam"
 STEAM_DOT="$HOME/.steam"
 STEAM_CLIENT="$STEAM_ROOT/steamrtarm64/steam"
-STEAM_COMPAT="$STEAM_ROOT/compatibilitytools.d"
-DESKTOP_FILE="$HOME/.local/share/applications/steam.desktop"
-ENV_FILE="$HOME/.config/environment.d/steam-fex.conf"
-FEX_ROOT="$HOME/.local/share/fex-emu/RootFS"
-FEX_DEST="$FEX_ROOT/ArchLinux"
-FEX_MARKER="$FEX_ROOT/ArchLinux.hash"
-STATE_DIR="$HOME/.local/share/steam-arm64-installer"
-LIBVPX_MARKER="$STATE_DIR/libvpx-link"
-LAUNCHER="$STATE_DIR/steam"
+STEAM_BOOTSTRAP="/usr/lib/denial-steam/steam-bootstrap"
+STEAM_GTK="$STEAM_ROOT/runtime-libs/libgtk-x11-2.0.so.0"
+FEX_TOOL="/usr/share/steam/compatibilitytools.d/denial-fex-proton"
+GUEST_PATH="/usr/share/guestos/fex-mesa"
+GUEST_CONF="/usr/lib/denial-fex-guestos/image.conf"
+GUEST_DIR="/var/lib/denial-fex-guestos"
+GUEST_SERVICE="denial-fex-guestos.service"
+GUEST_MOUNT='usr-share-guestos-fex\x2dmesa.mount'
+
+# What earlier versions of this script left behind.
+LEGACY_STATE="$HOME/.local/share/steam-arm64-installer"
+LEGACY_LAUNCHER="$LEGACY_STATE/steam"
+LEGACY_LIBVPX_MARKER="$LEGACY_STATE/libvpx-link"
+LEGACY_LIBVPX_LINK="/usr/lib/libvpx.so.6"
+LEGACY_DESKTOP="$HOME/.local/share/applications/steam.desktop"
+LEGACY_ENV="$HOME/.config/environment.d/steam-fex.conf"
+LEGACY_FEX_ROOT="$HOME/.local/share/fex-emu/RootFS"
+LEGACY_FEX_DEST="$LEGACY_FEX_ROOT/ArchLinux"
+LEGACY_FEX_MARKER="$LEGACY_FEX_ROOT/ArchLinux.hash"
+LEGACY_PROTON_GLOB="GE-Proton*-aarch64"
 
 ACTION=install
 ASSUME_YES=0
 BOOTSTRAP=1
+WINE_PREFIX=0
+KEEP_PROTON_GE=0
 
 usage() {
     cat <<EOF
 Usage: ${0##*/} [options]
 
-Install Valve's native ARM64 Steam client on Arch Linux ARM.
-Running it again updates the FEX rootfs and GE-Proton; the client updates itself.
+Set up Steam on Denial Mobile from Denial's packages
+(${PACKAGES[*]}).
+Safe to run again; it also removes what earlier versions of this script
+installed by hand (games and userdata are kept).
 
 Options:
-  -n, --no-bootstrap  Skip the first 'steam -deckard -exitsteam' run
-  -u, --uninstall     Remove client, GE-Proton, FEX rootfs and launcher; keep games and userdata
-  -p, --purge         Like --uninstall, but also delete ~/.local/share/Steam and ~/.steam
-  -y, --yes           Do not ask for confirmation
-  -h, --help          Show this help
+  -c, --check          Only check whether the system is ready for games
+  -n, --no-bootstrap   Do not download Valve's client now ('steam' does it on first start)
+  -w, --wine-prefix    Also make ~/.wine ready with denial-wine-prefix (Windows programs outside Steam)
+  -k, --keep-proton-ge Keep GE-Proton aarch64 builds an earlier version installed
+  -u, --uninstall      Remove the packages; keep games and userdata
+  -p, --purge          Like --uninstall, but also delete $STEAM_ROOT and ~/.steam
+  -y, --yes            Do not ask for confirmation (pacman --noconfirm)
+  -h, --help           Show this help
 EOF
 }
 
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+ok()   { printf '  \033[1;32mok\033[0m    %s\n' "$*"; }
+bad()  { printf '  \033[1;31mFAIL\033[0m  %s\n' "$*"; FAILED=$((FAILED + 1)); }
+note() { printf '  \033[1;33mnote\033[0m  %s\n' "$*"; }
 
 confirm() {
     [[ $ASSUME_YES -eq 1 ]] && return 0
@@ -71,343 +95,302 @@ confirm() {
     [[ $reply =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
-fetch() { curl -fL --retry 5 --retry-delay 2 -o "$2" "$1"; }
-
-# Print "file sha2" of one entry in a Steam client manifest (VDF).
-manifest_entry() {
-    awk -v key="\"$2\"" '
-        $1 == key { inside = 1; next }
-        inside && $1 == "}" { exit }
-        inside && $1 == "\"file\"" { gsub(/"/, "", $2); file = $2 }
-        inside && $1 == "\"sha2\"" { gsub(/"/, "", $2); sha = $2 }
-        END { if (file == "" || sha == "") exit 1; print file, sha }
-    ' <<<"$1"
+pacman_sudo() {
+    if [[ $ASSUME_YES -eq 1 ]]; then sudo pacman --noconfirm "$@"; else sudo pacman "$@"; fi
 }
 
-# FEX publishes XXH3-64 (seed 0) hashes without leading zeros.
-xxh3() {
-    local sum
-    sum=$(xxhsum -H3 <"$1" | awk '{print ($1 ~ /^XXH3_/) ? $1 : $NF}')
-    sum=${sum#XXH3_}
-    pad16 "$sum"
-}
-pad16() { local h=${1,,}; printf '%016s\n' "${h#0x}" | tr ' ' 0; }
+installed() { pacman -Qq "$1" >/dev/null 2>&1; }
+
+guest_conf() { ( . "$GUEST_CONF" && printf '%s\n' "${!1}" ); }
 
 check_system() {
     [[ $(uname -s) == Linux ]] || die "this script only supports Linux"
     [[ $(uname -m) == aarch64 ]] || die "this script is for aarch64 (arm64), found $(uname -m)"
     [[ $EUID -ne 0 ]] || die "run as your desktop user, not root (sudo is used where needed)"
-    command -v pacman >/dev/null || die "pacman not found; this script targets Arch Linux ARM"
+    command -v pacman >/dev/null || die "pacman not found; this script targets Denial Mobile (Arch Linux ARM)"
     command -v sudo >/dev/null || die "sudo is required"
 }
 
-install_packages() {
-    log "Installing host packages: ${PACKAGES[*]}"
-    sudo pacman -S --needed --noconfirm "${PACKAGES[@]}"
+check_install_system() {
+    [[ $(getconf PAGESIZE) == 4096 ]] \
+        || die "Valve's ARM64 client and FEX need a kernel with 4 KiB pages; this one has $(getconf PAGESIZE)-byte pages"
+    pacman -Si "${PACKAGES[@]}" >/dev/null 2>&1 \
+        || die "${PACKAGES[*]} not found in pacman's repositories. They come from [denial-phone]
+       (/etc/pacman.d/denial.conf, included by /etc/pacman.conf). Run 'sudo pacman -Syu' and try again."
+    if pgrep -u "$EUID" -x steam >/dev/null 2>&1; then
+        die "Steam is running; quit it first"
+    fi
 }
 
-# The ARM64 client links against libvpx.so.6; Arch ships a newer soname.
-libvpx_shim() {
-    [[ -e $LIBVPX_LINK ]] && return 0
-    local candidate="" lib
-    for lib in /usr/lib/libvpx.so.[0-9]*; do
-        [[ -e $lib && ${lib##*/} != libvpx.so.6 ]] && candidate+="${lib##*/}"$'\n'
+# Remove what earlier versions of this script installed by hand.
+remove_legacy() {
+    local found=0 dir link
+
+    if [[ -e $LEGACY_LAUNCHER || -L $STEAM_ROOT/steamrtarm64/pv-run.sh ]]; then
+        # That client is pinned to linux_arm64_publicbeta and only starts
+        # through pv-run.sh. denial-steam installs the stable one afresh.
+        log "Removing the hand-installed beta client (games, userdata and config stay)"
+        rm -rf "$STEAM_ROOT/steamrtarm64" "$STEAM_ROOT/linuxarm64" "$STEAM_ROOT/package"
+        rm -f "$LEGACY_LAUNCHER"
+        found=1
+    fi
+    if [[ -f $LEGACY_DESKTOP ]] && grep -qF "$LEGACY_STATE" "$LEGACY_DESKTOP"; then
+        log "Removing the old desktop entry (it shadows /usr/share/applications/steam.desktop)"
+        rm -f "$LEGACY_DESKTOP"
+        if command -v update-desktop-database >/dev/null; then
+            update-desktop-database "$(dirname "$LEGACY_DESKTOP")" 2>/dev/null || true
+        fi
+        found=1
+    fi
+    if [[ -f $LEGACY_ENV ]]; then
+        rm -f "$LEGACY_ENV"
+        found=1
+    fi
+
+    # denial-fex-guestos owns this folder and mounts its image there.
+    if [[ -L $GUEST_PATH ]]; then
+        log "Removing the link $GUEST_PATH -> $(readlink "$GUEST_PATH")"
+        sudo rm -f "$GUEST_PATH"
+        found=1
+    fi
+    if [[ -f $LEGACY_FEX_MARKER ]]; then
+        log "Removing the unpacked FEX rootfs in $LEGACY_FEX_DEST"
+        rm -rf "$LEGACY_FEX_DEST" "$LEGACY_FEX_MARKER" "$LEGACY_FEX_ROOT/ArchLinux.extracting"
+        rmdir "$LEGACY_FEX_ROOT" "$(dirname "$LEGACY_FEX_ROOT")" 2>/dev/null || true
+        found=1
+    fi
+
+    if [[ -f $LEGACY_LIBVPX_MARKER ]]; then
+        [[ -L $LEGACY_LIBVPX_LINK ]] && sudo rm -f "$LEGACY_LIBVPX_LINK"
+        rm -f "$LEGACY_LIBVPX_MARKER"
+        found=1
+    fi
+
+    if [[ $KEEP_PROTON_GE -eq 0 ]]; then
+        for dir in "$STEAM_ROOT/compatibilitytools.d"/$LEGACY_PROTON_GLOB; do
+            [[ -d $dir ]] || continue
+            log "Removing ${dir##*/} (Steam's FEX tool runs Valve's x86 Proton instead)"
+            rm -rf "$dir"
+            found=1
+        done
+    fi
+
+    # denial-steam's launcher makes these again at every start.
+    for link in "$STEAM_DOT/steam" "$STEAM_DOT/root" "$STEAM_DOT/sdkarm64"; do
+        [[ $found -eq 1 && -L $link ]] && rm -f "$link"
     done
-    candidate=$(printf '%s' "$candidate" | sort -V | tail -n1)
-    if [[ -z $candidate ]]; then
-        warn "no libvpx library found; Steam may fail to start"
+    rmdir "$LEGACY_STATE" 2>/dev/null || true
+}
+
+install_packages() {
+    log "Installing ${PACKAGES[*]} ${EXTRA_PACKAGES[*]}"
+    pacman_sudo -S --needed "${PACKAGES[@]}" "${EXTRA_PACKAGES[@]}"
+}
+
+# The kernel parts the packages rely on. Both are modules on linux-perpetua.
+load_kernel_modules() {
+    [[ -e /dev/ntsync ]] || sudo modprobe ntsync 2>/dev/null || true
+    grep -qw erofs /proc/filesystems || sudo modprobe erofs 2>/dev/null || true
+}
+
+# denial-fex-guestos starts its download in the background on install. Wait
+# for it here, so the first game does not start without an x86 root.
+wait_guest_root() {
+    [[ -f $GUEST_PATH/graphics_provider.json ]] && return 0
+    if [[ ! -d /run/systemd/system ]]; then
+        warn "systemd is not running; $GUEST_SERVICE cannot fetch the x86 root"
         return 0
     fi
-    log "Linking $LIBVPX_LINK -> $candidate"
-    sudo ln -sfn "$candidate" "$LIBVPX_LINK"
-    mkdir -p "$STATE_DIR"
-    printf '%s\n' "$LIBVPX_LINK" >"$LIBVPX_MARKER"
-}
+    if [[ -n $(ls -A "$GUEST_PATH" 2>/dev/null) ]]; then
+        warn "$GUEST_PATH holds files but no graphics_provider.json; nothing mounts over them. Empty it and run this again."
+        return 0
+    fi
 
-install_client() {
-    if [[ -x $STEAM_CLIENT ]]; then
-        log "Steam client already installed (it updates itself on launch)"
-        # Left over from the stable branch: an x86_64 client and Steam Runtime.
-        # The arm64 branch only puts pv-run.sh into steamrt64/.
-        if [[ -d $STEAM_ROOT/steamrt64/pv-runtime ]]; then
-            log "Removing the x86_64 Steam Runtime left by the stable branch"
-            rm -rf "$STEAM_ROOT/steamrt64" "$STEAM_ROOT/steamrt32"
+    local name size image job have
+    name=$(guest_conf IMAGE_NAME)
+    size=$(guest_conf IMAGE_SIZE)
+    image="$GUEST_DIR/$name"
+    sudo -v
+    if [[ ! -e $image ]]; then
+        log "Fetching the x86 root for FEX ($((size / 1000000)) MB) with $GUEST_SERVICE"
+    fi
+    sudo systemctl start "$GUEST_SERVICE" &
+    job=$!
+    while kill -0 "$job" 2>/dev/null; do
+        if [[ -t 1 && -e $image.part ]]; then
+            have=$(stat -c %s "$image.part" 2>/dev/null || echo 0)
+            printf '\r    %d of %d MB' $((have / 1000000)) $((size / 1000000))
         fi
-    else
-        local manifest_url="$STEAM_CDN/steam_client_${STEAM_BRANCH}_linuxarm64" manifest file sha zip
-        log "Fetching Steam client manifest ($STEAM_BRANCH)"
-        manifest=$(curl -fsSL --retry 5 --retry-delay 2 "$manifest_url") || die "failed to fetch $manifest_url"
-        read -r file sha < <(manifest_entry "$manifest" bins_linuxarm64_linuxarm64) \
-            || die "manifest has no bins_linuxarm64_linuxarm64 entry"
-
-        zip="$WORK/linuxarm64.zip"
-        log "Downloading $file"
-        fetch "$STEAM_CDN/$file" "$zip"
-        [[ $(sha256sum "$zip" | awk '{print $1}') == "${sha,,}" ]] || die "checksum mismatch for $file"
-
-        mkdir -p "$STEAM_ROOT"
-        # The archive uses backslashes as path separators.
-        bsdtar -xf "$zip" -C "$STEAM_ROOT" -s ',\\,/,g'
-        [[ -f $STEAM_CLIENT ]] || die "Steam client binary missing after extract"
-        chmod +x "$STEAM_CLIENT"
-    fi
-
-    mkdir -p "$STEAM_ROOT/package" "$STEAM_DOT" "$STEAM_COMPAT"
-    ln -sfn "$STEAM_ROOT" "$STEAM_DOT/steam"
-    ln -sfn "$STEAM_ROOT" "$STEAM_DOT/root"
-    ln -sfn "$STEAM_ROOT/linuxarm64" "$STEAM_DOT/sdkarm64"
-}
-
-# Steam's FEX always reads its rootfs from FEX_GUEST_PATH, so only one user per
-# system can own this link.
-link_fex_rootfs() {
-    if [[ -e $FEX_GUEST_PATH && ! -L $FEX_GUEST_PATH ]]; then
-        sudo rmdir "$FEX_GUEST_PATH" 2>/dev/null || die "refusing to replace $FEX_GUEST_PATH (not a symlink)"
-    fi
-    sudo mkdir -p "$(dirname "$FEX_GUEST_PATH")"
-    sudo ln -sfn "$FEX_DEST" "$FEX_GUEST_PATH"
-    mkdir -p "$(dirname "$ENV_FILE")"
-    printf 'STEAM_COMPAT_GRAPHICS_PROVIDER=%s\n' "$FEX_GUEST_PATH/graphics_provider.json" >"$ENV_FILE"
-}
-
-install_fex_rootfs() {
-    local url hash sqsh staging status=0
-    { read -r url; read -r hash; } < <(curl -fsSL --retry 5 --retry-delay 2 "$FEX_LINKS" |
-        jq -r '.v1["ArchLinux (SquashFS)"] | .URL, .Hash') || true
-    [[ -n $url && -n $hash && $url != null ]] || die "failed to resolve the FEX Arch rootfs"
-    hash=$(pad16 "$hash")
-
-    if [[ -f $FEX_DEST/graphics_provider.json ]]; then
-        if [[ ! -f $FEX_MARKER ]]; then
-            log "Using existing FEX rootfs at $FEX_DEST"
-            link_fex_rootfs
-            return
-        elif [[ $(<"$FEX_MARKER") == "$hash" ]]; then
-            log "FEX Arch rootfs is up to date"
-            link_fex_rootfs
-            return
-        fi
-    fi
-
-    mkdir -p "$FEX_ROOT"
-    sqsh="$WORK/ArchLinux.sqsh"
-    staging="$FEX_ROOT/ArchLinux.extracting"
-    log "Downloading FEX Arch rootfs ($url)"
-    fetch "$url" "$sqsh"
-    [[ $(xxh3 "$sqsh") == "$hash" ]] || die "FEX rootfs hash does not match $hash"
-
-    log "Extracting FEX Arch rootfs"
-    rm -rf "$staging"
-    # Exit 2 = non-fatal errors (device nodes etc. cannot be created as a user).
-    unsquashfs -q -no-xattrs -d "$staging" "$sqsh" >/dev/null || status=$?
-    if [[ $status -ne 0 && $status -ne 2 ]] || [[ ! -f $staging/graphics_provider.json ]]; then
-        rm -rf "$staging"
-        die "failed to extract the FEX Arch rootfs"
-    fi
-    rm -rf "$FEX_DEST"
-    mv "$staging" "$FEX_DEST"
-    printf '%s\n' "$hash" >"$FEX_MARKER"
-    link_fex_rootfs
-}
-
-remove_proton_ge() {
-    local keep=${1:-} dir
-    for dir in "$STEAM_COMPAT"/$PROTON_GE_GLOB; do
-        [[ -d $dir && $dir != "$keep" ]] || continue
-        log "Removing ${dir##*/}"
-        rm -rf "$dir"
+        sleep 2
     done
-}
-
-install_proton_ge() {
-    local url name dir expected
-    url=$(curl -fsSL --retry 5 --retry-delay 2 "$PROTON_GE_API" |
-        jq -r '[.assets[].browser_download_url | select(endswith("-aarch64.tar.gz"))][0] // empty') || true
-    [[ -n $url ]] || die "failed to resolve the latest GE-Proton aarch64 release"
-    name=${url##*/}
-    dir="$STEAM_COMPAT/${name%.tar.gz}"
-
-    if [[ -d $dir ]]; then
-        log "${dir##*/} is up to date"
-    else
-        log "Downloading $name"
-        fetch "$url" "$WORK/$name"
-        fetch "${url%.tar.gz}.sha512sum" "$WORK/$name.sha512sum"
-        expected=$(awk 'NR == 1 {print $1}' "$WORK/$name.sha512sum")
-        [[ -n $expected && $(sha512sum "$WORK/$name" | awk '{print $1}') == "$expected" ]] \
-            || die "checksum mismatch for $name"
-        mkdir -p "$STEAM_COMPAT"
-        tar -xf "$WORK/$name" -C "$STEAM_COMPAT"
-        [[ -d $dir ]] || die "expected $dir after extracting $name"
-        log "Installed ${dir##*/}"
+    [[ -t 1 ]] && printf '\r\033[K'
+    if ! wait "$job"; then
+        sudo journalctl -u "$GUEST_SERVICE" -n 15 --no-pager >&2 || true
+        die "$GUEST_SERVICE failed; see its log above"
     fi
-    remove_proton_ge "$dir"
+    sudo systemctl start "$GUEST_MOUNT" \
+        || warn "mounting $GUEST_PATH failed (does the kernel have erofs with LZ4?)"
 }
 
-write_launcher() {
-    mkdir -p "$STATE_DIR"
-    {
-        printf '#!/usr/bin/env bash\n# Generated by install-steam-arm64.sh.\n'
-        printf 'STEAM_ROOT=%q\nSTEAM_BRANCH=%q\n' "$STEAM_ROOT" "$STEAM_BRANCH"
-        printf 'export STEAM_COMPAT_GRAPHICS_PROVIDER=%q\n' "$FEX_GUEST_PATH/graphics_provider.json"
-        cat <<'EOF'
-cd "$STEAM_ROOT" || exit 1
-
-# While running, the client resets package/beta to the account's branch
-# (stable), which has no arm64 Steam Runtime. Pin it before every start.
-mkdir -p package
-printf '%s\n' "$STEAM_BRANCH" >package/beta
-
-# The native client loads steamui.so before it would move into its container,
-# so it has to be started inside the Steam Runtime (which ships gtk2 etc.).
-# On first start the plain client only downloads the runtime, then fails.
-if [[ ! -x steamrtarm64/pv-runtime/steam-runtime-steamrt.sh ]]; then
-    ./steamrtarm64/steam -exitsteam || true
-fi
-
-# Valve ships pv-run.sh in steamrt64/. It resolves its dir without following
-# symlinks, so linked into steamrtarm64/ it uses steamrtarm64/pv-runtime.
-if [[ ! -e steamrtarm64/pv-run.sh || -L steamrtarm64/pv-run.sh ]]; then
-    ln -sfn ../steamrt64/pv-run.sh steamrtarm64/pv-run.sh
-fi
-if [[ ! -x steamrtarm64/pv-run.sh || ! -d steamrtarm64/pv-runtime ]]; then
-    echo "Steam Runtime (steamrtarm64/pv-runtime) is missing; re-run install-steam-arm64.sh" >&2
-    exit 1
-fi
-exec ./steamrtarm64/pv-run.sh -- ./steamrtarm64/steam "$@"
-EOF
-    } >"$LAUNCHER"
-    chmod +x "$LAUNCHER"
-}
-
-write_desktop() {
-    mkdir -p "$(dirname "$DESKTOP_FILE")"
-    cat >"$DESKTOP_FILE" <<EOF
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Steam
-Comment=Native ARM64 Steam client
-Exec="$LAUNCHER" %U
-Icon=steam
-Terminal=false
-Categories=Game;
-MimeType=x-scheme-handler/steam;x-scheme-handler/steamlink;
-EOF
-    if command -v update-desktop-database >/dev/null; then
-        update-desktop-database "$(dirname "$DESKTOP_FILE")" || true
-    fi
-}
-
-# Enabled binfmt handlers for x86/x86_64 ELF (e.g. a system FEX or qemu-user).
-x86_binfmt_nodes() {
-    local path magic
-    for path in /proc/sys/fs/binfmt_misc/*; do
-        case ${path##*/} in register|status) continue ;; esac
-        [[ $(head -n1 "$path" 2>/dev/null) == enabled ]] || continue
-        magic=$(awk '$1 == "magic" {print $2}' "$path" 2>/dev/null)
-        case $magic in
-            7f454c46*02003e00|7f454c46*03003e00|7f454c46*02000300|7f454c46*03000300) printf '%s\n' "${path##*/}" ;;
-        esac
-    done
-}
-
-set_binfmt() {
-    local value=$1 node
-    shift
-    for node in "$@"; do
-        echo "$value" | sudo tee "/proc/sys/fs/binfmt_misc/$node" >/dev/null || true
-    done
-}
-
-# One-time bootstrap so the client finishes setting itself up. x86 binfmt
-# handlers are disabled meanwhile so Steam uses its own FEX.
+# What /usr/bin/steam does on its first start, done here so the download
+# shows in the terminal and needs no graphical session.
 bootstrap() {
-    if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
-        log "No graphical session; launch Steam from the menu once to finish setup"
-        return
+    if [[ ! -x $STEAM_CLIENT ]]; then
+        log "Installing Valve's Steam client into $STEAM_ROOT"
+        "$STEAM_BOOTSTRAP" client "$STEAM_ROOT"
     fi
-    local -a nodes=()
-    mapfile -t nodes < <(x86_binfmt_nodes)
-    if [[ ${#nodes[@]} -gt 0 ]]; then
-        log "Temporarily disabling x86 binfmt handlers: ${nodes[*]}"
-        set_binfmt 0 "${nodes[@]}"
-        trap 'set_binfmt 1 "${nodes[@]}"; rm -rf "$WORK"' EXIT
+    if [[ ! -e $STEAM_GTK ]]; then
+        log "Fetching Steam's GTK 2 libraries from Valve's arm64 Steam Runtime"
+        "$STEAM_BOOTSTRAP" runtime-libs "$STEAM_ROOT"
     fi
-    log "Running Steam bootstrap (steam -deckard -exitsteam), this can take several minutes"
-    timeout 600 "$LAUNCHER" -deckard -exitsteam \
-        || warn "bootstrap did not finish cleanly; launch Steam from the menu"
-    if [[ ${#nodes[@]} -gt 0 ]]; then
-        set_binfmt 1 "${nodes[@]}"
-        trap 'rm -rf "$WORK"' EXIT
+}
+
+wine_prefix() {
+    local prefix="${WINEPREFIX:-$HOME/.wine}"
+    # An existing prefix is brought up to date; a new one only on request.
+    [[ $WINE_PREFIX -eq 1 || -f $prefix/system.reg ]] || return 0
+    command -v denial-wine-prefix >/dev/null || return 0
+    log "Linking DXVK and vkd3d-proton into $prefix (denial-wine-prefix)"
+    denial-wine-prefix "$prefix" || warn "denial-wine-prefix failed; run it by hand"
+}
+
+# Everything a game start depends on. Returns the number of failures.
+doctor() {
+    FAILED=0
+    local pkg link target name
+
+    log "Checking the system"
+    if [[ $(getconf PAGESIZE) == 4096 ]]; then ok "kernel has 4 KiB pages"
+    else bad "kernel has $(getconf PAGESIZE)-byte pages; Valve's client and FEX need 4 KiB"; fi
+
+    for pkg in "${PACKAGES[@]}" denial-fex-guestos; do
+        if installed "$pkg"; then ok "$pkg $(pacman -Q "$pkg" | awk '{print $2}')"
+        else bad "$pkg is not installed"; fi
+    done
+    [[ $(command -v steam 2>/dev/null) == /usr/bin/steam ]] \
+        || bad "'steam' is $(command -v steam 2>/dev/null || echo missing), not denial-steam's /usr/bin/steam"
+
+    if [[ -f $GUEST_PATH/graphics_provider.json ]]; then
+        if mountpoint -q "$GUEST_PATH"; then ok "x86 root mounted at $GUEST_PATH"
+        else note "x86 root at $GUEST_PATH is not denial-fex-guestos's image (unpacked by hand)"; fi
+    elif [[ -L $GUEST_PATH ]]; then
+        bad "$GUEST_PATH is a link from the old hand install; run ${0##*/} without --check"
+    elif [[ -f $GUEST_CONF && ! -e $GUEST_DIR/$(guest_conf IMAGE_NAME) ]]; then
+        bad "x86 root not fetched yet: journalctl -u $GUEST_SERVICE -f"
+    else
+        bad "x86 root not mounted at $GUEST_PATH: systemctl status '$GUEST_MOUNT'"
     fi
+    if grep -qw erofs /proc/filesystems; then ok "kernel has erofs"
+    else bad "kernel has no erofs (CONFIG_EROFS_FS_ZIP); the x86 root cannot be mounted"; fi
+
+    if [[ -e /dev/ntsync ]]; then ok "ntsync loaded (/dev/ntsync)"
+    else note "no /dev/ntsync; Proton works without it, only slower (modprobe ntsync)"; fi
+
+    if command -v Xwayland >/dev/null; then ok "Xwayland installed"
+    else bad "Xwayland missing (pacman -S xorg-xwayland); the client is an X11 program"; fi
+
+    if [[ -x $FEX_TOOL/denial-fex-proton ]]; then ok "compatibility tool 'Proton (Denial FEX)' in place"
+    else bad "$FEX_TOOL is missing (denial-fex-steam)"; fi
+
+    if [[ -x $STEAM_CLIENT && -e $STEAM_GTK ]]; then ok "Valve's client in $STEAM_ROOT"
+    else note "Valve's client is not installed yet; the first start of 'steam' fetches it"; fi
+    if [[ -L $STEAM_ROOT/steamrtarm64/pv-run.sh || -e $LEGACY_LAUNCHER ]]; then
+        bad "the hand-installed beta client is still there; run ${0##*/} without --check"
+    fi
+    if [[ -f $LEGACY_DESKTOP ]] && grep -qF "$LEGACY_STATE" "$LEGACY_DESKTOP"; then
+        bad "$LEGACY_DESKTOP still starts the old launcher; run ${0##*/} without --check"
+    fi
+
+    # Made by /usr/bin/steam; linux64 and linux32 arrive with the client's
+    # first self-update.
+    for name in sdk64 sdk32; do
+        link="$STEAM_DOT/$name"
+        target=$(readlink "$link" 2>/dev/null || true)
+        if [[ -z $target ]]; then note "~/.steam/$name not there yet; start 'steam' once"
+        elif [[ -e $target/steamclient.so ]]; then ok "~/.steam/$name -> $target"
+        else note "~/.steam/$name has no steamclient.so yet; let the client finish updating"; fi
+    done
+
+    for pkg in "$STEAM_ROOT/compatibilitytools.d"/$LEGACY_PROTON_GLOB; do
+        [[ -d $pkg ]] && note "${pkg##*/} is installed; prefer Valve's Proton or 'Proton (Denial FEX)'"
+    done
+    return "$((FAILED > 0))"
+}
+
+next_steps() {
+    cat <<EOF
+
+Next:
+  1. Start Steam from the menu (or 'steam'), sign in and let it update itself.
+  2. Steam > Settings > Compatibility: enable Steam Play for all titles
+     (Proton Experimental). Start a game: the first launch downloads Steam's
+     FEX tool, Steam Linux Runtime 4.0 and Proton.
+  3. If a game does not start that way: its Properties > Compatibility >
+     "Proton (Denial FEX)". It reuses the Proton and runtime from step 2, so
+     run one game with Proton Experimental first. DENIAL_PROTON=<name> picks
+     another Proton.
+  4. Windows programs outside Steam: 'denial-wine-prefix', then 'wine game.exe'
+     (denial-wine with denial-dxvk and denial-vkd3d-proton).
+  '${0##*/} --check' shows whether everything is in place.
+EOF
 }
 
 do_install() {
     check_system
-    WORK=$(mktemp -d)
-    trap 'rm -rf "$WORK"' EXIT
-
+    check_install_system
+    sudo -v
+    remove_legacy
     install_packages
-    libvpx_shim
-    install_client
-    install_fex_rootfs
-    install_proton_ge
-    write_launcher
-    write_desktop
-    [[ $BOOTSTRAP -eq 1 ]] && bootstrap
-
-    log "Done. Launch Steam from your desktop menu and sign in."
-    log "From a terminal, use $LAUNCHER (the plain steamrtarm64/steam fails to load steamui.so)."
-    log "The first game launch downloads Steam Linux Runtime 4.0 (arm64)."
-    log "For Windows games restart Steam and pick GE-Proton as the compatibility tool."
+    load_kernel_modules
+    wait_guest_root
+    if [[ $BOOTSTRAP -eq 1 ]]; then bootstrap; fi
+    wine_prefix
+    if doctor; then
+        log "Done."
+        next_steps
+    else
+        die "some checks failed, see above"
+    fi
 }
 
 do_uninstall() {
-    local purge=$1
+    local purge=$1 pkg
+    local -a remove=()
     check_system
+    if pgrep -u "$EUID" -x steam >/dev/null 2>&1; then die "Steam is running; quit it first"; fi
     if [[ $purge -eq 1 ]]; then
         confirm "Delete Steam, ALL installed games and userdata in $STEAM_ROOT?" || die "aborted"
     else
-        confirm "Remove the Steam client, GE-Proton, FEX rootfs and launcher (games and userdata are kept)?" || die "aborted"
+        confirm "Remove ${PACKAGES[*]} and the client (games and userdata are kept)?" || die "aborted"
     fi
 
-    log "Removing Steam client and launcher"
-    rm -rf "$STEAM_ROOT/steamrtarm64" "$STEAM_ROOT/linuxarm64" "$STEAM_ROOT/package/beta"
-    rmdir "$STEAM_ROOT/package" 2>/dev/null || true
-    remove_proton_ge
-    local link
-    for link in "$STEAM_DOT/steam" "$STEAM_DOT/root" "$STEAM_DOT/sdkarm64"; do
-        [[ -L $link ]] && rm -f "$link"
+    remove_legacy
+    for pkg in "${PACKAGES[@]}"; do
+        if installed "$pkg"; then remove+=("$pkg"); fi
     done
-    rm -f "$DESKTOP_FILE" "$ENV_FILE" "$LAUNCHER" "$STEAM_ROOT/steamrtarm64/pv-run.sh"
-
-    if [[ -f $FEX_MARKER ]]; then
-        log "Removing FEX Arch rootfs"
-        if [[ -L $FEX_GUEST_PATH && $(readlink -f "$FEX_GUEST_PATH") == "$(readlink -f "$FEX_DEST")" ]]; then
-            sudo rm -f "$FEX_GUEST_PATH"
-            sudo rmdir "$(dirname "$FEX_GUEST_PATH")" 2>/dev/null || true
-        fi
-        rm -rf "$FEX_DEST" "$FEX_MARKER" "$FEX_ROOT/ArchLinux.extracting"
-        rmdir "$FEX_ROOT" "$(dirname "$FEX_ROOT")" 2>/dev/null || true
+    if [[ ${#remove[@]} -gt 0 ]]; then
+        # -s takes the dependencies nothing else needs, among them
+        # denial-fex-guestos, which deletes its 2.2 GB image.
+        log "Removing ${remove[*]} and their unneeded dependencies"
+        pacman_sudo -Rs "${remove[@]}"
     fi
-
-    if [[ -f $LIBVPX_MARKER ]]; then
-        [[ -L $LIBVPX_LINK ]] && sudo rm -f "$LIBVPX_LINK"
-        rm -f "$LIBVPX_MARKER"
-    fi
-    rmdir "$STATE_DIR" 2>/dev/null || true
 
     if [[ $purge -eq 1 ]]; then
         log "Deleting $STEAM_ROOT and $STEAM_DOT"
         rm -rf "$STEAM_ROOT" "$STEAM_DOT"
+    else
+        log "Removing the Steam client (games and userdata stay)"
+        rm -rf "$STEAM_ROOT/steamrtarm64" "$STEAM_ROOT/linuxarm64" "$STEAM_ROOT/runtime-libs"
     fi
-    log "Done. Host packages installed by pacman were left in place."
+    log "Done."
 }
 
 while [[ $# -gt 0 ]]; do
     case $1 in
+        -c|--check) ACTION=check ;;
         -n|--no-bootstrap) BOOTSTRAP=0 ;;
+        -w|--wine-prefix) WINE_PREFIX=1 ;;
+        -k|--keep-proton-ge) KEEP_PROTON_GE=1 ;;
         -u|--uninstall) ACTION=uninstall ;;
         -p|--purge) ACTION=purge ;;
         -y|--yes) ASSUME_YES=1 ;;
@@ -419,6 +402,7 @@ done
 
 case $ACTION in
     install) do_install ;;
+    check) check_system; doctor ;;
     uninstall) do_uninstall 0 ;;
     purge) do_uninstall 1 ;;
 esac

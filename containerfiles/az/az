@@ -45,11 +45,13 @@ fi
 mkdir -p "$HOME/.kube"
 mkdir -p -m 700 "$HOME/.ssh"
 
+# add in case az needs access to the local filesystem
+# --volume "$(pwd):/workspace" \
+# --workdir "/workspace" \
+
 podman run --rm -i $TTY \
   --user "$(id -u):$(id -g)" \
   --userns=keep-id \
   --volume "az-config:/azure-config" \
   --env=AZURE_CONFIG_DIR=/azure-config \
-  --volume "$(pwd):/workspace" \
-  --workdir "/workspace" \
   localhost/az:latest "$@"
