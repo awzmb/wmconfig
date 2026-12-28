@@ -16,6 +16,10 @@
 #   denial-vkd3d-proton, denial-ffx and denial-wine-prefix, for Windows
 #   programs outside Steam. Steam's Proton brings its own DXVK.
 #
+# It also installs GlassPad (https://github.com/Brute389/GlassPad-Linux), an
+# on-screen gamepad drawn above games that they see as an Xbox 360 pad. Its
+# AppImage is x86_64 only, but it is plain Python, so it runs from source.
+#
 # Earlier versions of this script installed all of that by hand (beta client
 # run through pv-run.sh, an unpacked FEX rootfs linked from $HOME, GE-Proton
 # aarch64, a libvpx link). Those pieces are removed first: the rootfs link
@@ -28,6 +32,8 @@ set -euo pipefail
 PACKAGES=(denial-steam denial-fex-steam denial-gaming)
 # denial-steam's optional dependencies: the client is an X11 program.
 EXTRA_PACKAGES=(xorg-xwayland libnotify)
+# What the on-screen gamepad runs on.
+GAMEPAD_PACKAGES=(git python python-gobject python-cairo gtk4 gtk4-layer-shell)
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 STEAM_ROOT="$DATA_HOME/Steam"
@@ -41,6 +47,19 @@ GUEST_CONF="/usr/lib/denial-fex-guestos/image.conf"
 GUEST_DIR="/var/lib/denial-fex-guestos"
 GUEST_SERVICE="denial-fex-guestos.service"
 GUEST_MOUNT='usr-share-guestos-fex\x2dmesa.mount'
+
+# The on-screen gamepad. The commit is release v1.1.1; git checks its hash.
+GAMEPAD_REPO="https://github.com/Brute389/GlassPad-Linux.git"
+GAMEPAD_COMMIT="c71723c7f4465ce118980fa8d8f33d8c3996a799"
+GAMEPAD_DIR="$DATA_HOME/glasspad"
+GAMEPAD_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/GlassPad"
+GAMEPAD_BIN="$HOME/.local/bin/glasspad"
+GAMEPAD_RUN="$HOME/.local/bin/glasspad-run"
+GAMEPAD_APPS="$DATA_HOME/applications"
+GAMEPAD_ENTRIES=(glasspad.desktop steam-touch-gamepad.desktop moonlight-touch-gamepad.desktop)
+# Below 73: systemd's 73-seat-late.rules acts on the uaccess tag.
+GAMEPAD_RULE="/etc/udev/rules.d/70-glasspad-uinput.rules"
+GAMEPAD_MODULE="/etc/modules-load.d/glasspad-uinput.conf"
 
 # What earlier versions of this script left behind.
 LEGACY_STATE="$HOME/.local/share/steam-arm64-installer"
@@ -59,6 +78,7 @@ ASSUME_YES=0
 BOOTSTRAP=1
 WINE_PREFIX=0
 KEEP_PROTON_GE=0
+GAMEPAD=1
 
 usage() {
     cat <<EOF
@@ -74,6 +94,7 @@ Options:
   -n, --no-bootstrap   Do not download Valve's client now ('steam' does it on first start)
   -w, --wine-prefix    Also make ~/.wine ready with denial-wine-prefix (Windows programs outside Steam)
   -k, --keep-proton-ge Keep GE-Proton aarch64 builds an earlier version installed
+  -G, --no-gamepad     Do not install the on-screen gamepad (GlassPad)
   -u, --uninstall      Remove the packages; keep games and userdata
   -p, --purge          Like --uninstall, but also delete $STEAM_ROOT and ~/.steam
   -y, --yes            Do not ask for confirmation (pacman --noconfirm)
@@ -183,8 +204,153 @@ remove_legacy() {
 }
 
 install_packages() {
-    log "Installing ${PACKAGES[*]} ${EXTRA_PACKAGES[*]}"
-    pacman_sudo -S --needed "${PACKAGES[@]}" "${EXTRA_PACKAGES[@]}"
+    local -a packages=("${PACKAGES[@]}" "${EXTRA_PACKAGES[@]}")
+    [[ $GAMEPAD -eq 1 ]] && packages+=("${GAMEPAD_PACKAGES[@]}")
+    log "Installing ${packages[*]}"
+    pacman_sudo -S --needed "${packages[@]}"
+}
+
+# The rule lets the user at the screen create input devices. GlassPad's own
+# installer adds the user to the 'input' group instead, which would also let
+# every program of theirs read all keyboards.
+gamepad_permission() {
+    log "Allowing the logged-in user to create a virtual gamepad (/dev/uinput)"
+    echo uinput | sudo tee "$GAMEPAD_MODULE" >/dev/null || return 1
+    echo 'KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"' \
+        | sudo tee "$GAMEPAD_RULE" >/dev/null || return 1
+    sudo modprobe uinput || return 1
+    sudo udevadm control --reload || return 1
+    sudo udevadm trigger --action=add --sysname-match=uinput || return 1
+    sudo udevadm settle --timeout=10 || true
+}
+
+gamepad_source() {
+    [[ $(git -C "$GAMEPAD_DIR" rev-parse HEAD 2>/dev/null) == "$GAMEPAD_COMMIT" ]] && return 0
+    log "Fetching GlassPad into $GAMEPAD_DIR"
+    local new="$GAMEPAD_DIR.new"
+    rm -rf "$new"
+    git init -q "$new" \
+        && git -C "$new" fetch -q --depth 1 "$GAMEPAD_REPO" "$GAMEPAD_COMMIT" \
+        && git -C "$new" -c advice.detachedHead=false checkout -q FETCH_HEAD \
+        || { rm -rf "$new"; return 1; }
+    rm -rf "$GAMEPAD_DIR"
+    mv "$new" "$GAMEPAD_DIR"
+}
+
+gamepad_entry() {
+    local file=$1 name=$2 comment=$3 try=$4 exec=$5 icon=$6
+    cat >"$GAMEPAD_APPS/$file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=$comment
+TryExec=$try
+Exec=$exec
+Icon=$icon
+Terminal=false
+Categories=Game;
+EOF
+}
+
+gamepad_launchers() {
+    mkdir -p "$(dirname "$GAMEPAD_BIN")" "$GAMEPAD_APPS" || return 1
+
+    cat >"$GAMEPAD_BIN" <<EOF || return 1
+#!/usr/bin/env bash
+# On-screen gamepad (GlassPad). Written by install-steam-arm64.sh.
+#   glasspad           show it        glasspad --edit    move the buttons
+#   glasspad --status  what is missing
+app=$(printf '%q' "$GAMEPAD_DIR")
+EOF
+    cat >>"$GAMEPAD_BIN" <<'EOF' || return 1
+# Steam hands its own libraries and overlay to what it starts.
+unset LD_PRELOAD LD_LIBRARY_PATH PYTHONHOME
+export PYTHONPATH="$app" PYTHONDONTWRITEBYTECODE=1 GDK_BACKEND=wayland
+run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+export XDG_RUNTIME_DIR="$run"
+if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
+    for socket in "$run"/wayland-*; do
+        [[ -S $socket ]] && { export WAYLAND_DISPLAY="${socket##*/}"; break; }
+    done
+fi
+case "${1:-}" in
+    ''|--edit)
+        # One at a time: a second one would double every press.
+        exec 9>"$run/glasspad.lock"
+        flock -n 9 || { echo "glasspad: already running" >&2; exit 0; }
+        ;;
+esac
+exec /usr/bin/python3 -m glasspad "$@"
+EOF
+
+    cat >"$GAMEPAD_RUN" <<EOF || return 1
+#!/usr/bin/env bash
+# Show the on-screen gamepad while a program runs. Written by
+# install-steam-arm64.sh. In a Steam game's launch options:
+#   $GAMEPAD_RUN %command%
+glasspad=$(printf '%q' "$GAMEPAD_BIN")
+EOF
+    cat >>"$GAMEPAD_RUN" <<'EOF' || return 1
+[[ $# -gt 0 ]] || { echo "usage: ${0##*/} program [arguments]" >&2; exit 2; }
+# pdeathsig: the gamepad goes away even if this script is killed.
+setpriv --pdeathsig TERM "$glasspad" >/dev/null 2>&1 &
+pad=$!
+trap 'kill "$pad" 2>/dev/null' EXIT
+# Some games only look for controllers as they start.
+sleep 1
+"$@"
+EOF
+    chmod 755 "$GAMEPAD_BIN" "$GAMEPAD_RUN" || return 1
+
+    local icon="$GAMEPAD_DIR/glasspad/img/glasspad_icon_512.png"
+    gamepad_entry glasspad.desktop "Touch Gamepad" "On-screen gamepad above games" \
+        "$GAMEPAD_BIN" "\"$GAMEPAD_BIN\"" "$icon" || return 1
+    gamepad_entry steam-touch-gamepad.desktop "Steam (touch gamepad)" \
+        "Steam Big Picture with the on-screen gamepad" \
+        steam "\"$GAMEPAD_RUN\" steam -gamepadui" steam || return 1
+    # TryExec hides this one while moonlight-qt is not installed.
+    gamepad_entry moonlight-touch-gamepad.desktop "Moonlight (touch gamepad)" \
+        "Moonlight with the on-screen gamepad" \
+        moonlight "\"$GAMEPAD_RUN\" moonlight" moonlight || return 1
+}
+
+# Steam works without it, so a failure here does not stop the install.
+install_gamepad() {
+    [[ $GAMEPAD -eq 1 ]] || return 0
+    gamepad_permission || warn "could not set up /dev/uinput; the on-screen gamepad will not reach games"
+    { gamepad_source && gamepad_launchers; } \
+        || warn "installing the on-screen gamepad failed; run this again to retry"
+}
+
+remove_gamepad() {
+    local entry
+    [[ -e $GAMEPAD_DIR || -e $GAMEPAD_BIN || -e $GAMEPAD_RULE ]] || return 0
+    log "Removing the on-screen gamepad (its libraries stay: ${GAMEPAD_PACKAGES[*]})"
+    rm -rf "$GAMEPAD_DIR"
+    rm -f "$GAMEPAD_BIN" "$GAMEPAD_RUN"
+    for entry in "${GAMEPAD_ENTRIES[@]}"; do rm -f "$GAMEPAD_APPS/$entry"; done
+    sudo rm -f "$GAMEPAD_RULE" "$GAMEPAD_MODULE"
+    sudo udevadm control --reload || true
+}
+
+check_gamepad() {
+    if [[ ! -e $GAMEPAD_BIN && ! -e $GAMEPAD_DIR ]]; then
+        note "on-screen gamepad not installed"
+        return 0
+    fi
+    if [[ -x $GAMEPAD_BIN && -x $GAMEPAD_RUN && -f $GAMEPAD_DIR/glasspad/__main__.py ]]; then
+        ok "on-screen gamepad in $GAMEPAD_DIR"
+    else
+        bad "on-screen gamepad is incomplete; run ${0##*/} without --check"
+    fi
+    if /usr/bin/python3 -c 'import cairo, gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")' 2>/dev/null; then ok "GTK 4 and gtk4-layer-shell for the gamepad"
+    else bad "the gamepad's libraries are missing (pacman -S ${GAMEPAD_PACKAGES[*]})"; fi
+    if [[ -w /dev/uinput ]]; then ok "/dev/uinput is writable"
+    elif [[ -n ${SSH_CONNECTION:-} ]]; then
+        note "/dev/uinput is not writable from here; that is granted to the user at the screen, so check there"
+    else bad "/dev/uinput is not writable; the gamepad shows but games get no input. Restart the phone and check again"; fi
 }
 
 # The kernel parts the packages rely on. Both are modules on linux-perpetua.
@@ -314,6 +480,8 @@ doctor() {
     for pkg in "$STEAM_ROOT/compatibilitytools.d"/$LEGACY_PROTON_GLOB; do
         [[ -d $pkg ]] && note "${pkg##*/} is installed; prefer Valve's Proton or 'Proton (Denial FEX)'"
     done
+
+    check_gamepad
     return "$((FAILED > 0))"
 }
 
@@ -333,6 +501,17 @@ Next:
      (denial-wine with denial-dxvk and denial-vkd3d-proton).
   '${0##*/} --check' shows whether everything is in place.
 EOF
+    [[ -x $GAMEPAD_RUN ]] || return 0
+    cat <<EOF
+
+On-screen gamepad:
+  - For everything in Steam: start "Steam (touch gamepad)" from the menu,
+    with Steam not already running.
+  - For one game only: its Properties > Launch Options:
+      $GAMEPAD_RUN %command%
+  - For streaming: "Moonlight (touch gamepad)" (needs moonlight-qt).
+  - Move or resize the buttons: $GAMEPAD_BIN --edit
+EOF
 }
 
 do_install() {
@@ -342,6 +521,7 @@ do_install() {
     remove_legacy
     install_packages
     load_kernel_modules
+    install_gamepad
     wait_guest_root
     if [[ $BOOTSTRAP -eq 1 ]]; then bootstrap; fi
     wine_prefix
@@ -365,6 +545,7 @@ do_uninstall() {
     fi
 
     remove_legacy
+    remove_gamepad
     for pkg in "${PACKAGES[@]}"; do
         if installed "$pkg"; then remove+=("$pkg"); fi
     done
@@ -377,7 +558,7 @@ do_uninstall() {
 
     if [[ $purge -eq 1 ]]; then
         log "Deleting $STEAM_ROOT and $STEAM_DOT"
-        rm -rf "$STEAM_ROOT" "$STEAM_DOT"
+        rm -rf "$STEAM_ROOT" "$STEAM_DOT" "$GAMEPAD_CONFIG"
     else
         log "Removing the Steam client (games and userdata stay)"
         rm -rf "$STEAM_ROOT/steamrtarm64" "$STEAM_ROOT/linuxarm64" "$STEAM_ROOT/runtime-libs"
@@ -391,6 +572,7 @@ while [[ $# -gt 0 ]]; do
         -n|--no-bootstrap) BOOTSTRAP=0 ;;
         -w|--wine-prefix) WINE_PREFIX=1 ;;
         -k|--keep-proton-ge) KEEP_PROTON_GE=1 ;;
+        -G|--no-gamepad) GAMEPAD=0 ;;
         -u|--uninstall) ACTION=uninstall ;;
         -p|--purge) ACTION=purge ;;
         -y|--yes) ASSUME_YES=1 ;;
