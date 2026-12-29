@@ -19,6 +19,11 @@
 # It also installs GlassPad (https://github.com/Brute389/GlassPad-Linux), an
 # on-screen gamepad drawn above games that they see as an Xbox 360 pad. Its
 # AppImage is x86_64 only, but it is plain Python, so it runs from source.
+# Denial's phone shell draws no layer-shell overlay but its own (dev.denial.*),
+# so the gamepad and the game run together in a nested labwc, which Denial shows
+# as one window. labwc is an X11 client there: wlroots draws at the logical size
+# on Wayland, which is blurry on a phone, and at every pixel on X11. (Not sway:
+# it drops a second finger on another surface, and each button is a surface.)
 #
 # Earlier versions of this script installed all of that by hand (beta client
 # run through pv-run.sh, an unpacked FEX rootfs linked from $HOME, GE-Proton
@@ -33,7 +38,8 @@ PACKAGES=(denial-steam denial-fex-steam denial-gaming)
 # denial-steam's optional dependencies: the client is an X11 program.
 EXTRA_PACKAGES=(xorg-xwayland libnotify)
 # What the on-screen gamepad runs on.
-GAMEPAD_PACKAGES=(git python python-gobject python-cairo gtk4 gtk4-layer-shell)
+GAMEPAD_PACKAGES=(git python python-gobject python-cairo gtk4 gtk4-layer-shell
+                  labwc xorg-xwayland xdotool xorg-xwininfo)
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 STEAM_ROOT="$DATA_HOME/Steam"
@@ -252,13 +258,94 @@ Categories=Game;
 EOF
 }
 
+# A layout for a phone held sideways. GlassPad fits it to the real screen; its
+# own default is made for tablets and overlaps on a phone.
+gamepad_layout() {
+    [[ -e $GAMEPAD_CONFIG/layout.json ]] && return 0
+    mkdir -p "$GAMEPAD_CONFIG" || return 1
+    /usr/bin/python3 - "$GAMEPAD_CONFIG/layout.json" <<'EOF'
+import json, sys
+# left, top, width, height on a 960x432 screen, in GlassPad's fixed order
+boxes = [
+    (40, 16, 110, 50), (810, 16, 110, 50),     # LT RT
+    (40, 76, 110, 46), (810, 76, 110, 46),     # LB RB
+    (788, 128, 64, 64), (726, 190, 64, 64),    # Y X
+    (850, 190, 64, 64), (788, 252, 64, 64),    # B A
+    (90, 325, 40, 40), (780, 345, 40, 40),     # L3 R3
+    (400, 372, 40, 40), (458, 368, 44, 44), (520, 372, 40, 40),  # Back Guide Start
+    (193, 263, 150, 150),                      # d-pad
+    (60, 145, 130, 130), (630, 285, 120, 120), # left stick, right stick
+]
+json.dump({"opacity": 0.6, "dpadMode": 8, "screenWidth": 960, "screenHeight": 432,
+           "elements": [dict(zip(("left", "top", "width", "height"), b)) for b in boxes]},
+          open(sys.argv[1], "w"), indent=2)
+EOF
+}
+
 gamepad_launchers() {
     mkdir -p "$(dirname "$GAMEPAD_BIN")" "$GAMEPAD_APPS" || return 1
+
+    # GlassPad fits the controls to the screen but not its menu and dialogs,
+    # which are too small to hit at a phone's pixel density.
+    cat >"$GAMEPAD_DIR/phone.py" <<'EOF' || return 1
+"""Start GlassPad with its menu sized for a phone. Written by install-steam-arm64.sh."""
+import os, re, sys
+
+from glasspad import layer_style as S
+from glasspad.__main__ import main
+
+
+def screen_scale():
+    try:
+        short, long = sorted(int(v) for v in os.environ["GLASSPAD_SCREEN"].split("x"))
+        return max(1.0, min(short / 432, long / 960))
+    except (KeyError, ValueError):
+        return 1.0
+
+
+k = screen_scale()
+for name in ("FAB_SIZE", "FAB_FONT", "HUB_TOP_MARGIN", "PANEL_RADIUS", "PANEL_MIN_WIDTH",
+             "PILLBTN_RADIUS", "PILLBTN_FONT", "BTN_W", "BTN_H", "EDIT_PANEL_TOP",
+             "INFO_MIN_WIDTH", "CONFIRM_MIN_WIDTH"):
+    if hasattr(S, name):
+        setattr(S, name, getattr(S, name) * k)
+S.HUB_CANVAS = tuple(v * k for v in S.HUB_CANVAS)
+# At the top edge, opening downwards: its usual place is the middle of a phone.
+places = {"disable": (65, 0), "fab": (121, 0), "edit": (181, 0),
+          "profile": (65, 60), "info": (121, 60), "quit": (181, 60)}
+S.HUB_BUTTONS = {n: (b[0], b[1], places[n][0] * k, places[n][1] * k, b[4])
+                 for n, b in S.HUB_BUTTONS.items()}
+
+
+class Loader:
+    """Scales the style sheet once the overlay module is imported."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "glasspad.overlay_layer":
+            return None
+        sys.meta_path.remove(self)
+        from importlib.util import find_spec
+        spec = find_spec(name)
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            module.CSS = re.sub(r"(\d+)px", lambda m: f"{round(int(m[1]) * k)}px", module.CSS)
+            module.HUD_PX *= k
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+sys.meta_path.insert(0, Loader())
+# GlassPad 1.1.1 does not scale the shapes it asks touches for with the layout:
+# after the first press only a corner of each button would react.
+sys.exit(main(sys.argv[1:] + ["--no-input-regions"]))
+EOF
 
     cat >"$GAMEPAD_BIN" <<EOF || return 1
 #!/usr/bin/env bash
 # On-screen gamepad (GlassPad). Written by install-steam-arm64.sh.
-#   glasspad           show it        glasspad --edit    move the buttons
+# Denial's phone shell does not show it on its own: use glasspad-run.
 #   glasspad --status  what is missing
 app=$(printf '%q' "$GAMEPAD_DIR")
 EOF
@@ -266,18 +353,12 @@ EOF
 # Steam hands its own libraries and overlay to what it starts.
 unset LD_PRELOAD LD_LIBRARY_PATH PYTHONHOME
 export PYTHONPATH="$app" PYTHONDONTWRITEBYTECODE=1 GDK_BACKEND=wayland
-run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export XDG_RUNTIME_DIR="$run"
-if [[ -z ${WAYLAND_DISPLAY:-} ]]; then
-    for socket in "$run"/wayland-*; do
-        [[ -S $socket ]] && { export WAYLAND_DISPLAY="${socket##*/}"; break; }
-    done
-fi
 case "${1:-}" in
     ''|--edit)
-        # One at a time: a second one would double every press.
-        exec 9>"$run/glasspad.lock"
+        # One per screen: a second one would double every press.
+        exec 9>"${XDG_RUNTIME_DIR:?}/glasspad-${WAYLAND_DISPLAY:-none}.lock"
         flock -n 9 || { echo "glasspad: already running" >&2; exit 0; }
+        exec /usr/bin/python3 "$app/phone.py" "$@"
         ;;
 esac
 exec /usr/bin/python3 -m glasspad "$@"
@@ -285,26 +366,99 @@ EOF
 
     cat >"$GAMEPAD_RUN" <<EOF || return 1
 #!/usr/bin/env bash
-# Show the on-screen gamepad while a program runs. Written by
+# Run a program with the on-screen gamepad above it. Written by
 # install-steam-arm64.sh. In a Steam game's launch options:
 #   $GAMEPAD_RUN %command%
+# Without a program: only the gamepad, to move its buttons.
 glasspad=$(printf '%q' "$GAMEPAD_BIN")
 EOF
     cat >>"$GAMEPAD_RUN" <<'EOF' || return 1
-[[ $# -gt 0 ]] || { echo "usage: ${0##*/} program [arguments]" >&2; exit 2; }
-# pdeathsig: the gamepad goes away even if this script is killed.
-setpriv --pdeathsig TERM "$glasspad" >/dev/null 2>&1 &
-pad=$!
-trap 'kill "$pad" 2>/dev/null' EXIT
-# Some games only look for controllers as they start.
-sleep 1
-"$@"
+# Started from a Steam that already has the gamepad.
+if [[ -n ${GLASSPAD_NESTED:-} ]]; then
+    [[ $# -eq 0 ]] || exec "$@"
+    exit 0
+fi
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+log="${XDG_CACHE_HOME:-$HOME/.cache}/glasspad.log"
+mkdir -p "${log%/*}"
+: >"$log"
+work=$(mktemp -d "$XDG_RUNTIME_DIR/glasspad.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT
+
+# What labwc starts: the gamepad, then the program with the environment it was
+# given. labwc ends with this script.
+{
+    echo '#!/usr/bin/env bash'
+    printf 'work=%q glasspad=%q log=%q outer=%q\n' "$work" "$glasspad" "$log" "${DISPLAY:-}"
+    printf 'cd %q\nprogram=(' "$PWD"
+    [[ $# -eq 0 ]] || printf '%q ' "$@"
+    printf ')\nenvironment=('
+    for name in LD_PRELOAD LD_LIBRARY_PATH; do
+        [[ -z ${!name:-} ]] || printf '%q ' "$name=${!name}"
+    done
+    echo ')'
+    cat <<'INNER'
+touch "$work/started"
+export GLASSPAD_NESTED=1
+# wlroots gives its window no class and only a title xdotool cannot search.
+for _ in {1..20}; do
+    window=$(DISPLAY=$outer xwininfo -root -tree | awk '/"wlroots - X11-/ { print $1; exit }')
+    [[ -z $window ]] || break
+    sleep 0.25
+done
+DISPLAY=$outer xdotool set_window --class glasspad --classname glasspad \
+    --name "Touch gamepad" "$window" windowstate --add FULLSCREEN "$window"
+sleep 0.5
+GLASSPAD_SCREEN=$(DISPLAY=$outer xwininfo -id "$window" \
+    | awk '/Width:/ { w = $2 } /Height:/ { h = $2 } END { print w "x" h }')
+export GLASSPAD_SCREEN
+# Closing the window leaves labwc running without a screen: end it then.
+while DISPLAY=$outer xwininfo -id "$window" >/dev/null 2>&1; do sleep 2; done \
+    && kill "$LABWC_PID" &
+watch=$!
+if [[ ${#program[@]} -eq 0 ]]; then
+    "$glasspad" --edit
+else
+    setpriv --pdeathsig TERM "$glasspad" &
+    pad=$!
+    # Some games only look for controllers as they start.
+    sleep 1
+    env "${environment[@]}" "${program[@]}"
+    echo $? >"$work/status"
+    kill "$pad"
+fi
+kill "$watch"
+INNER
+} >"$work/start"
+chmod 700 "$work/start"
+
+# Windows fill the screen without a title bar; games go fullscreen themselves.
+cat >"$work/rc.xml" <<'CONFIG'
+<labwc_config>
+  <windowRules>
+    <windowRule identifier="*" serverDecoration="no"><action name="Maximize"/></windowRule>
+  </windowRules>
+</labwc_config>
+CONFIG
+
+env -u LD_PRELOAD -u LD_LIBRARY_PATH -u WAYLAND_DISPLAY WLR_BACKENDS=x11 \
+    labwc -C "$work" -S "$work/start" >>"$log" 2>&1
+
+if [[ ! -e $work/started ]]; then
+    echo "glasspad-run: no window for the gamepad, see $log; starting without it" >&2
+    command -v notify-send >/dev/null && notify-send "Touch gamepad" "Could not start, see $log"
+    [[ $# -eq 0 ]] || "$@"
+    exit
+fi
+exit "$(cat "$work/status" 2>/dev/null || echo 0)"
 EOF
     chmod 755 "$GAMEPAD_BIN" "$GAMEPAD_RUN" || return 1
 
     local icon="$GAMEPAD_DIR/glasspad/img/glasspad_icon_512.png"
-    gamepad_entry glasspad.desktop "Touch Gamepad" "On-screen gamepad above games" \
-        "$GAMEPAD_BIN" "\"$GAMEPAD_BIN\"" "$icon" || return 1
+    gamepad_entry glasspad.desktop "Arrange touch gamepad" \
+        "Move and resize the buttons of the on-screen gamepad" \
+        "$GAMEPAD_RUN" "\"$GAMEPAD_RUN\"" "$icon" || return 1
     gamepad_entry steam-touch-gamepad.desktop "Steam (touch gamepad)" \
         "Steam Big Picture with the on-screen gamepad" \
         steam "\"$GAMEPAD_RUN\" steam -gamepadui" steam || return 1
@@ -318,7 +472,7 @@ EOF
 install_gamepad() {
     [[ $GAMEPAD -eq 1 ]] || return 0
     gamepad_permission || warn "could not set up /dev/uinput; the on-screen gamepad will not reach games"
-    { gamepad_source && gamepad_launchers; } \
+    { gamepad_source && gamepad_layout && gamepad_launchers; } \
         || warn "installing the on-screen gamepad failed; run this again to retry"
 }
 
@@ -347,6 +501,8 @@ check_gamepad() {
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")' 2>/dev/null; then ok "GTK 4 and gtk4-layer-shell for the gamepad"
     else bad "the gamepad's libraries are missing (pacman -S ${GAMEPAD_PACKAGES[*]})"; fi
+    if command -v labwc >/dev/null && command -v xdotool >/dev/null && command -v xwininfo >/dev/null; then ok "labwc to show the gamepad in"
+    else bad "missing: pacman -S labwc xdotool xorg-xwininfo; the gamepad would stay invisible"; fi
     if [[ -w /dev/uinput ]]; then ok "/dev/uinput is writable"
     elif [[ -n ${SSH_CONNECTION:-} ]]; then
         note "/dev/uinput is not writable from here; that is granted to the user at the screen, so check there"
@@ -510,7 +666,7 @@ On-screen gamepad:
   - For one game only: its Properties > Launch Options:
       $GAMEPAD_RUN %command%
   - For streaming: "Moonlight (touch gamepad)" (needs moonlight-qt).
-  - Move or resize the buttons: $GAMEPAD_BIN --edit
+  - Move or resize the buttons: "Arrange touch gamepad" from the menu.
 EOF
 }
 
