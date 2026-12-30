@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Stage 1: Build the Rust application
-FROM rust:1.100-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd as builder
+FROM rust:1.101-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 as builder
 
 WORKDIR /app
 
@@ -22,7 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Clone the repository and build
 RUN git clone https://github.com/himmelblau-idm/himmelblau.git .
-RUN cargo build --release
+# Build only the packages whose binaries are copied below. A full workspace
+# build also includes himmelblau-collabora, whose dependency features make rustc
+# use more than 10 GB on himmelblau_unix_common until it is OOM-killed (signal 9).
+RUN cargo build --release -p aad-tool -p himmelblaud -p broker -p sso
 
 # Stage 2: Create the final image
 FROM ubuntu:27.04@sha256:b64697216c22662a1a233b17efe743e2776cc7f2f01dfa708741ecff17e263a1
