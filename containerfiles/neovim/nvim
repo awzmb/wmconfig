@@ -25,6 +25,28 @@ MCP_HUB_DIR="$HOME/.config/neovim/mcp-hub"
 mkdir -p "$MCP_HUB_DIR"
 chmod 700 "$MCP_HUB_DIR"
 
+# GEMA-specific settings, kept out of the image.
+# INFERENCE_API_KEY comes from the host environment.
+INFERENCE_NAME="GEMA"
+INFERENCE_URL="https://inference-gateway.dev.gema.de"
+INFERENCE_MODEL="coding"
+
+# Rewritten on every start: edit the servers here, not in the generated file.
+# clientId: sign-in without it (dynamic registration) did not work when tried.
+MCP_SERVERS_FILE="$HOME/.config/neovim/servers.json"
+cat >"$MCP_SERVERS_FILE" <<'EOF'
+{
+  "mcpServers": {
+    "gema-gateway": {
+      "url": "https://mcp-gateway.dev.gema.de/mcp",
+      "oauth": {
+        "clientId": "a01426b0-a2d7-4b08-a73c-0adfbdb8a105"
+      }
+    }
+  }
+}
+EOF
+
 # OAuth callback from the host browser, on mcp-hub's default port
 # (http://localhost:37373/api/oauth/callback). mcp-hub listens on the
 # container's loopback, hence --host-lo-to-ns-lo. Only one container can have
@@ -49,10 +71,14 @@ podman run --rm -it \
   --env XDG_RUNTIME_DIR \
   --env XDG_SESSION_TYPE=wayland \
   --env INFERENCE_API_KEY \
+  --env INFERENCE_NAME="${INFERENCE_NAME}" \
+  --env INFERENCE_URL="${INFERENCE_URL}" \
+  --env INFERENCE_MODEL="${INFERENCE_MODEL}" \
   "${NETWORK_ARGS[@]}" \
   --security-opt label=disable \
   --tmpfs "${XDG_RUNTIME_DIR}:mode=1777" \
   --volume "${MCP_HUB_DIR}:/home/${USERNAME}/.local/share/mcp-hub:z" \
+  --volume "${MCP_SERVERS_FILE}:/home/${USERNAME}/.config/nvim/mcphub/servers.json:z" \
   --volume "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}:${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" \
   --user "${USER_ID}:${GROUP_ID}" \
   --volume "${WORKSPACE_DIR}:/workspace:z" \

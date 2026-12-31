@@ -568,7 +568,8 @@ require("lazy").setup({
     end,
   },
   {
-    -- MCP client. The gema-gateway server uses OAuth: sign in from :MCPHub.
+    -- MCP client. Servers come from the `nvim` launcher, which mounts
+    -- servers.json. Sign in to OAuth servers from :MCPHub.
     "ravitemer/mcphub.nvim",
     dependencies = { "nvim-lua/plenary.nvim" },
     cmd = "MCPHub",
@@ -594,25 +595,27 @@ require("lazy").setup({
     opts = {
       adapters = {
         http = {
-          gema = function()
+          -- INFERENCE_* are set by the `nvim` launcher.
+          inference = function()
             return require("codecompanion.adapters").extend("openai_compatible", {
-              name = "gema",
-              formatted_name = "GEMA",
+              name = "inference",
+              formatted_name = vim.env.INFERENCE_NAME or "Inference",
               env = {
-                url = "https://inference-gateway.dev.gema.de",
+                url = "INFERENCE_URL", -- name of the environment variable
                 api_key = "INFERENCE_API_KEY", -- name of the environment variable, not the key
                 chat_url = "/v1/chat/completions",
                 models_endpoint = "/v1/models",
               },
-              schema = { model = { default = "coding" } },
+              schema = { model = { default = vim.env.INFERENCE_MODEL } },
             })
           end,
         },
       },
       -- Press `ga` in a chat buffer to change the adapter or model.
+      -- Without INFERENCE_URL (image run without the launcher), use Copilot.
       strategies = {
-        chat = { adapter = "gema" },
-        inline = { adapter = "gema" },
+        chat = { adapter = vim.env.INFERENCE_URL and "inference" or "copilot" },
+        inline = { adapter = vim.env.INFERENCE_URL and "inference" or "copilot" },
       },
       extensions = {
         mcphub = {
