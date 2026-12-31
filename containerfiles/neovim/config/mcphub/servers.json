@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "gema-gateway": {
+      "url": "https://mcp-gateway.dev.gema.de/mcp"
+    }
+  }
+}

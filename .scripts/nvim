@@ -5,23 +5,11 @@ USERNAME=$(whoami)
 USER_ID=$(id -u)
 GROUP_ID=$(id -g)
 
-# The main run command
-# NOTE: this assumes that the host is using Wayland for wl-clipboard support
-#
-# No persistent home volume: config, plugins, Mason tools and the
-# cargo/rustup toolchain are all baked into the image, and /home/${USERNAME}
-# is the container's own writable layer (owned by the build UID, which maps
-# to your user via --userns=keep-id), so nvim can write ~/.local/state etc.
-# Your actual work persists via the /workspace bind mount.
-#
-# Want shada history to survive `--rm` too? Add ONLY a state volume (it
-# holds no baked content, so nothing is hidden and no seeding is needed):
-#   --volume neovim_state:/home/${USERNAME}/.local/state:U,Z \
-# If the first arg is a directory, mount it as /workspace and drop it from
-# the args; if it's a file, mount its parent dir instead (zle's
-# edit-command-line hands $EDITOR a tmp file outside $PWD, e.g. via the
-# vicmd `v` keybinding) and rewrite the arg to just the basename; otherwise
-# keep args untouched (e.g. `nvim file.txt`) and mount cwd.
+# Assumes Wayland on the host. Config, plugins and tools are baked into the
+# image; only the mounts below persist.
+
+# Directory arg: mount it. File arg: mount its parent (needed for $EDITOR temp
+# files outside $PWD). Otherwise mount $PWD.
 if [ -d "${1:-}" ]; then
   WORKSPACE_DIR=$(realpath -- "$1")
   shift
@@ -32,18 +20,37 @@ else
   WORKSPACE_DIR=$(realpath -- "$PWD")
 fi
 
-# SELinux (Fedora): the Wayland socket is mounted unlabeled and the container
-# runs label-unconfined (--security-opt label=disable) so wl-copy can reach the
-# host compositor. Relabeling the compositor's live socket with :Z does NOT
-# grant a confined container access — this worked unlabeled on Arch (no
-# SELinux) but broke on Fedora Rawhide.
+# Keeps the MCP gateway sign-in (OAuth tokens) across `--rm`.
+MCP_HUB_DIR="$HOME/.config/neovim/mcp-hub"
+mkdir -p "$MCP_HUB_DIR"
+chmod 700 "$MCP_HUB_DIR"
+
+# OAuth callback from the host browser. mcp-hub listens on the container's
+# loopback, hence --host-lo-to-ns-lo. If the port is taken (second nvim), skip
+# it and paste the redirect URL into the sign-in popup instead.
+MCP_HUB_PORT=37373
+NETWORK_ARGS=()
+if ! (exec 3<>"/dev/tcp/127.0.0.1/${MCP_HUB_PORT}") 2>/dev/null; then
+  NETWORK_ARGS=(
+    --network "pasta:--host-lo-to-ns-lo"
+    --publish "127.0.0.1:${MCP_HUB_PORT}:${MCP_HUB_PORT}"
+  )
+fi
+
+# --tmpfs: mcphub.nvim needs a writable XDG_RUNTIME_DIR.
+# label=disable: SELinux blocks wl-copy from the Wayland socket otherwise;
+# relabeling the socket with :Z does not help.
 podman run --rm -it \
   --group-add keep-groups \
   --userns=keep-id \
   --env WAYLAND_DISPLAY \
   --env XDG_RUNTIME_DIR \
   --env XDG_SESSION_TYPE=wayland \
+  --env INFERENCE_API_KEY \
+  "${NETWORK_ARGS[@]}" \
   --security-opt label=disable \
+  --tmpfs "${XDG_RUNTIME_DIR}:mode=1777" \
+  --volume "${MCP_HUB_DIR}:/home/${USERNAME}/.local/share/mcp-hub:z" \
   --volume "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}:${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" \
   --user "${USER_ID}:${GROUP_ID}" \
   --volume "${WORKSPACE_DIR}:/workspace:z" \

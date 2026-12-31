@@ -568,10 +568,22 @@ require("lazy").setup({
     end,
   },
   {
+    -- MCP client. The gema-gateway server uses OAuth: sign in from :MCPHub.
+    "ravitemer/mcphub.nvim",
+    dependencies = { "nvim-lua/plenary.nvim" },
+    cmd = "MCPHub",
+    build = "bundled_build.lua", -- installs the matching mcp-hub via npm
+    opts = {
+      use_bundled_binary = true,
+      config = vim.fn.stdpath("config") .. "/mcphub/servers.json",
+    },
+  },
+  {
     "olimorris/codecompanion.nvim",
     dependencies = {
       "nvim-lua/plenary.nvim",
       "nvim-treesitter/nvim-treesitter",
+      "ravitemer/mcphub.nvim",
     },
     cmd = { "CodeCompanion", "CodeCompanionChat", "CodeCompanionActions" },
     keys = {
@@ -580,9 +592,33 @@ require("lazy").setup({
       { "<leader>ac", "<cmd>CodeCompanionChat Toggle<cr>", mode = { "n", "v" }, desc = "AI: Toggle chat" },
     },
     opts = {
+      adapters = {
+        http = {
+          gema = function()
+            return require("codecompanion.adapters").extend("openai_compatible", {
+              name = "gema",
+              formatted_name = "GEMA",
+              env = {
+                url = "https://inference-gateway.dev.gema.de",
+                api_key = "INFERENCE_API_KEY", -- name of the environment variable, not the key
+                chat_url = "/v1/chat/completions",
+                models_endpoint = "/v1/models",
+              },
+              schema = { model = { default = "coding" } },
+            })
+          end,
+        },
+      },
+      -- Press `ga` in a chat buffer to change the adapter or model.
       strategies = {
-        chat = { adapter = "copilot" },
-        inline = { adapter = "copilot" },
+        chat = { adapter = "gema" },
+        inline = { adapter = "gema" },
+      },
+      extensions = {
+        mcphub = {
+          callback = "mcphub.extensions.codecompanion",
+          opts = { make_tools = true, show_result_in_chat = true },
+        },
       },
       prompt_library = {
         ["Improve"] = {
