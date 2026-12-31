@@ -1,0 +1,26 @@
+#!/bin/sh
+
+# pi reads ~/.pi/agent; kept on the host in ~/.config/pi.
+mkdir -p "$HOME/.config/pi"
+
+# Callback port of pi's MCP browser sign-in (callbackUrl in mcp.json).
+# Only one container can have it: the first pi gets it, later ones start
+# without (paste the redirected URL into pi's prompt there).
+MCP_CALLBACK_PORT=8765
+publish=""
+if ! podman ps --format '{{.Ports}}' | grep -q "127.0.0.1:${MCP_CALLBACK_PORT}->"; then
+  publish="--publish 127.0.0.1:${MCP_CALLBACK_PORT}:${MCP_CALLBACK_PORT} --network pasta:--host-lo-to-ns-lo"
+fi
+
+# $publish is unquoted on purpose: it holds several options, or none.
+podman run --rm -it \
+  --user "$(id -u):$(id -g)" \
+  --userns=keep-id \
+  --device /dev/fuse \
+  --device /dev/net/tun \
+  $publish \
+  --volume "$HOME/.config/pi:/home/$(whoami)/.pi:z" \
+  --volume "$(pwd):/home/$(whoami)/workspace:z" \
+  --workdir "/home/$(whoami)/workspace" \
+  --env TERM \
+  localhost/pi-rust:latest "$@"

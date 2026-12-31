@@ -98,6 +98,12 @@ RUN set -eu; \
   chmod +x /usr/bin/tree-sitter; \
   tree-sitter --version
 
+# mcp-hub runs xdg-open to start the MCP sign-in and exits if it is missing,
+# which also kills its OAuth callback listener. There is no browser in here, so
+# do nothing: open the URL from the sign-in popup in the host browser.
+RUN printf '#!/bin/sh\nexit 0\n' > /usr/bin/xdg-open && \
+  chmod 755 /usr/bin/xdg-open
+
 # Java isn't on PATH by default on Wolfi; expose it for the user's own work.
 ENV JAVA_HOME="/usr/lib/jvm/java-26-openjdk"
 ENV PATH="${JAVA_HOME}/bin:${PATH}"

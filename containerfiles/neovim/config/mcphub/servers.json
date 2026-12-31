@@ -1,7 +1,10 @@
 {
   "mcpServers": {
     "gema-gateway": {
-      "url": "https://mcp-gateway.dev.gema.de/mcp"
+      "url": "https://mcp-gateway.dev.gema.de/mcp",
+      "oauth": {
+        "clientId": "251718df-dd13-46f0-b023-5a9856c911e4"
+      }
     }
   }
 }

@@ -25,15 +25,17 @@ MCP_HUB_DIR="$HOME/.config/neovim/mcp-hub"
 mkdir -p "$MCP_HUB_DIR"
 chmod 700 "$MCP_HUB_DIR"
 
-# OAuth callback from the host browser. mcp-hub listens on the container's
-# loopback, hence --host-lo-to-ns-lo. If the port is taken (second nvim), skip
-# it and paste the redirect URL into the sign-in popup instead.
-MCP_HUB_PORT=37373
+# OAuth callback from the host browser, on mcp-hub's default port
+# (http://localhost:37373/api/oauth/callback). mcp-hub listens on the
+# container's loopback, hence --host-lo-to-ns-lo. Only one container can have
+# the port: if it is taken, skip it and paste the redirect URL into the sign-in
+# popup instead.
+MCP_CALLBACK_PORT=37373
 NETWORK_ARGS=()
-if ! (exec 3<>"/dev/tcp/127.0.0.1/${MCP_HUB_PORT}") 2>/dev/null; then
+if ! podman ps --format '{{.Ports}}' | grep -q "127.0.0.1:${MCP_CALLBACK_PORT}->"; then
   NETWORK_ARGS=(
+    --publish "127.0.0.1:${MCP_CALLBACK_PORT}:${MCP_CALLBACK_PORT}"
     --network "pasta:--host-lo-to-ns-lo"
-    --publish "127.0.0.1:${MCP_HUB_PORT}:${MCP_HUB_PORT}"
   )
 fi
 
